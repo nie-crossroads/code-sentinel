@@ -1,0 +1,11 @@
+# 样本	文件	行	类型	状态原因	证据必须包含
+tx-self	BillingService.java	8	TRANSACTION	DYNAMIC	未见外围事务注解
+tx-outer	BillingService.java	9	TRANSACTION	DYNAMIC	存在外围事务注解
+tx-proxy	BillingService.java	10	TRANSACTION	DYNAMIC	跨对象调用
+tx-missing	BillingService.java	10	TRANSACTION	MISSING_DEPENDENCY	缺少被调声明
+amount-double	Amount.java	6	AMOUNT	NONE	0.11
+amount-value	Amount.java	6	AMOUNT	NONE	0.10
+amount-missing	Amount.java	6	AMOUNT	MISSING_DEPENDENCY	来源类型未知
+db-loop	Orders.java	7	DATABASE	NONE	循环内 SQL
+db-batch	Orders.java	8	DATABASE	NONE	内存访问
+db-missing	Orders.java	7	DATABASE	MISSING_DEPENDENCY	无法确认数据库访问

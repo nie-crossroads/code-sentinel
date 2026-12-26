@@ -2,7 +2,7 @@
 
 ## 工程约定
 
-- Maven 坐标为 `io.github.niecrossroads:code-sentinel:0.1.0-SNAPSHOT`，Java 根包为 `io.github.niecrossroads.codesentinel`。命令为 `codesentinel`，共享配置为 `codesentinel.yml`。
+- Maven 坐标为 `io.github.niecrossroads:code-sentinel:0.1.0-SNAPSHOT`，Java 根包为 `io.github.codesentinel`。命令为 `codesentinel`，共享配置为 `codesentinel.yml`。
 - 真实推理只走云端 OpenAI 兼容接口。真实联调时再确认服务地址、模型名和密钥注入方式。测试用模拟响应，不自动切换服务商。
 - 团队服务使用 MyBatis、PostgreSQL 和 Flyway。已有数据库先核对 V1 基线，禁止自动重放初始化脚本。
 

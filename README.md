@@ -2,11 +2,13 @@
 
 码哨是面向 Java / Spring 项目的只读代码审查 Agent。开发者可以在提交前检查即将提交的代码，团队可以在 PR / MR 中查看同一套审查结果。代码升级、漏洞修复和自动改写源码由其他项目承担。
 
-**当前进度**　P0.2 支持离线预览暂存区或工作区。清单列出比较基准、快照标识、文件变更、行号和筛选原因。模型审查与正式报告尚未接入。
+**当前进度**　P0.3 支持离线预览和 Java / Spring 静态证据提取。可从改动行追溯声明、调用、关联实现及测试。模型审查与正式报告尚未接入。
 
 | 项目标识 | 约定 |
 | --- | --- |
 | 代码仓库名 | `code-sentinel` |
+| Java 根包 | `io.github.codesentinel` |
+| Maven 坐标 | `io.github.niecrossroads:code-sentinel:0.1.0-SNAPSHOT` |
 | 命令 | `codesentinel` |
 | 项目配置 | 仓库根目录的 `codesentinel.yml` |
 | 本地输出 | `.codesentinel/`，建议在接入项目中忽略该目录 |
@@ -46,8 +48,23 @@ $cli = (Resolve-Path .\codesentinel.cmd).Path
 
 - `--staged` 从索引对象读取目标及上下文。默认工作区模式取磁盘最终内容，包括 Git 未忽略的未追踪文件。两种模式均与 HEAD 比较，首次提交与空树比较。
 - 修改范围用 `-旧起点,行数 +新起点,行数` 表示。删除保留旧路径和旧行号。生成物、敏感路径、已知二进制扩展名和非 Java 文件在读取正文前排除。清单不含源码。
-- 预览成功返回 0。没有变更或全部排除时显示 `empty / none`，返回 0。索引冲突、采集持续不稳定或文件处理失败返回 2。非空范围省略 `--preview` 时仍列出选择结果，提示尚未执行模型审查并返回 2。
+- 预览成功返回 0。没有变更或全部排除时显示 `empty / none`，返回 0。索引冲突、采集持续不稳定或文件处理失败返回 2。有目标文件且未指定 `--preview` 或 `--evidence` 时，会列出选择结果，提示尚未执行模型审查并返回 2。
 - 工作区以采集前后的文件属性、HEAD 和索引核对一致性，最多尝试 3 次，无法提供跨文件事务保证。源文件限 UTF-8、单个 1 MiB，快照正文合计限 32 MiB，单项变更两侧合计限 20,000 行。超限的目标标为失败。
+
+## 查看 Java 证据
+
+在待检查的仓库中使用前面保存的 `$cli`。只想查看范围时仍用 `--preview`。**`--evidence` 会输出源码片段**，请将文件保存在受信任的位置。
+
+```powershell
+& $cli review --staged --evidence
+& $cli review --evidence
+& $cli review --staged --evidence --format json > (Join-Path $env:TEMP 'codesentinel-evidence.json')
+```
+
+- 每个目标只分给一个组。组内列出目标、关联上下文及证据，包含文件路径、快照侧、行号、完整方法签名、原文和解析状态。终端的 `*` 表示与变更行相交。
+- 事务证据区分自调用、外围事务注解和跨对象调用。金额证据记录浮点转换与舍入。数据库证据区分循环内的 SQL 调用与集合读取。运行时代理、缓存命中和真实查询次数仍需确认。
+- 仅使用冻结的 Java 源码和 JDK 类型。缺少依赖、Lombok 生成成员或存在重载歧义时，保留 `unknown` 及原因。语法错误时最多保留 8 行文本。完全没有可用证据的文件计为失败，命令返回 2。
+- 成功提取证据返回 0，不代表审查已通过。此命令不执行被审项目、注解处理器或模型，不写入报告目录。
 
 ## 技术方案
 
@@ -84,7 +101,7 @@ flowchart TD
 
 ## 目标仓库速览
 
-目前已有根 POM、Maven Wrapper、`sentinel-core`、`sentinel-git`、`sentinel-cli`、构建工作流和数据库基线。其余模块按下列规划逐步接入。
+目前已有根 POM、Maven Wrapper、`sentinel-core`、`sentinel-git`、`sentinel-java`、`sentinel-cli`、回归样本、构建工作流和数据库基线。其余模块按下列规划逐步接入。
 
 ```text
 code-sentinel/
