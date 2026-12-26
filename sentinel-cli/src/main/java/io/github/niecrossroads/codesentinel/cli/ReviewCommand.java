@@ -1,6 +1,8 @@
 package io.github.niecrossroads.codesentinel.cli;
 
+import io.github.niecrossroads.codesentinel.core.model.ReviewPlan;
 import io.github.niecrossroads.codesentinel.core.model.ReviewRequest;
+import io.github.niecrossroads.codesentinel.git.GitSnapshotProvider;
 import io.github.niecrossroads.codesentinel.core.model.ReviewRequest.Format;
 import io.github.niecrossroads.codesentinel.core.model.ReviewRequest.Scope;
 import picocli.CommandLine.ArgGroup;
@@ -10,13 +12,15 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.ParameterException;
 import picocli.CommandLine.Spec;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Callable;
 
-@Command(name = "review", description = "校验增量审查参数，默认范围为工作区。P0.1 尚未实现审查和预览。",
+@Command(name = "review", description = "冻结增量范围，默认查看工作区。用 --preview 预览，模型审查尚未接入。",
         synopsisHeading = "用法  ", optionListHeading = "%n选项%n", sortOptions = false,
         versionProvider = CodeSentinel.Version.class, exitCodeOnExecutionException = 2)
 final class ReviewCommand implements Callable<Integer> {
@@ -44,7 +48,7 @@ final class ReviewCommand implements Callable<Integer> {
     private boolean preview;
 
     @Option(names = "--format", paramLabel = "<formats>",
-            description = "逗号分隔，默认 console,html,json，另预留 markdown（P1）")
+            description = "预览默认输出到终端，单独指定 json 可导出清单")
     private String format = "console,html,json";
 
     @Option(names = "--open", description = "生成 HTML 后打开报告")
@@ -58,9 +62,34 @@ final class ReviewCommand implements Callable<Integer> {
         } catch (IllegalArgumentException e) {
             throw new ParameterException(spec.commandLine(), e.getMessage());
         }
-        String action = request.preview() ? "范围预览" : "代码审查";
-        spec.commandLine().getErr().println(action + "尚未实现。P0.1 仅校验参数，未读取仓库或生成报告。");
-        return 2;
+        var command = spec.commandLine();
+        if (request.scope() == Scope.BASE || request.scope() == Scope.COMMIT) {
+            command.getErr().println("提交与分支审查尚未实现，请使用工作区或 --staged。");
+            return 2;
+        }
+        boolean json = request.formats().equals(Set.of(Format.JSON));
+        if (!json && !request.formats().contains(Format.CONSOLE)) {
+            command.getErr().println("当前仅支持终端清单或 --format json，报告生成尚未实现。");
+            return 2;
+        }
+        try {
+            var snapshot = new GitSnapshotProvider(Path.of(".")).capture(request);
+            var plan = new ReviewPlan(request, snapshot);
+            var output = new PlanOutput(plan);
+            command.getOut().print(json ? output.json() : output.console());
+            if (command.getOut().checkError()) {
+                command.getErr().println("范围清单输出失败。");
+                return 2;
+            }
+            if (plan.failed() || (!request.preview() && !plan.empty())) {
+                command.getErr().println(output.message());
+                return 2;
+            }
+            return 0;
+        } catch (IOException e) {
+            command.getErr().println("无法建立快照：" + e.getMessage());
+            return 2;
+        }
     }
 
     ReviewRequest toRequest() {

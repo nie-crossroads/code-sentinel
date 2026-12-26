@@ -1,5 +1,6 @@
 package io.github.niecrossroads.codesentinel.core.model;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -8,13 +9,49 @@ import java.util.Optional;
 public record ReviewSnapshot(String id, String base, String target, List<Change> changes, Reader reader) {
     public enum Side { OLD, NEW }
 
-    public record Change(String oldPath, String newPath) {
+    public enum Kind { ADDED, MODIFIED, DELETED, RENAMED }
+    public enum Selection { INCLUDED, SKIPPED, FAILED }
+
+    /** 非空区间从 1 计数，空区间的起点表示前一行（文件开头为 0）。 */
+    public record Hunk(int oldStart, int oldCount, int newStart, int newCount) {
+        public Hunk {
+            if (oldCount < 0 || newCount < 0 || oldStart < (oldCount == 0 ? 0 : 1)
+                    || newStart < (newCount == 0 ? 0 : 1) || (oldCount == 0 && newCount == 0)) {
+                throw new IllegalArgumentException("变更行范围无效");
+            }
+        }
+    }
+
+    public record Change(String oldPath, String newPath, Selection selection, String reason, List<Hunk> hunks) {
+        public Change(String oldPath, String newPath) {
+            this(oldPath, newPath, Selection.INCLUDED, null, List.of());
+        }
+
         public Change {
             if (oldPath == null && newPath == null) {
                 throw new IllegalArgumentException("变更至少需要一侧路径");
             }
             if (oldPath != null) Checks.path(oldPath);
             if (newPath != null) Checks.path(newPath);
+            hunks = List.copyOf(hunks);
+            if (Objects.requireNonNull(selection) != Selection.INCLUDED) {
+                Checks.text(reason, "排除或失败原因");
+                if (!hunks.isEmpty()) throw new IllegalArgumentException("未纳入文件不能提供变更片段");
+            }
+        }
+
+        public Kind kind() {
+            if (oldPath == null) return Kind.ADDED;
+            if (newPath == null) return Kind.DELETED;
+            return oldPath.equals(newPath) ? Kind.MODIFIED : Kind.RENAMED;
+        }
+
+        public String path() {
+            return newPath == null ? oldPath : newPath;
+        }
+
+        public Side side() {
+            return newPath == null ? Side.OLD : Side.NEW;
         }
     }
 
@@ -32,9 +69,18 @@ public record ReviewSnapshot(String id, String base, String target, List<Change>
     }
 
     public Reader readerFor(ReviewGroup group) {
+        // 重命名按新路径分组，只在旧侧授予原路径的访问权。
+        var originalPaths = new HashSet<String>();
+        for (var change : changes) {
+            if (change.kind() == Kind.RENAMED && change.selection() == Selection.INCLUDED
+                    && group.targets().contains(change.newPath())) {
+                originalPaths.add(change.oldPath());
+            }
+        }
         return (path, side) -> {
             Checks.path(path);
-            if (!group.targets().contains(path) && !group.context().contains(path)) {
+            if (!group.targets().contains(path) && !group.context().contains(path)
+                    && !(side == Side.OLD && originalPaths.contains(path))) {
                 throw new IllegalArgumentException("文件不属于当前审查组");
             }
             return reader.readFile(path, Objects.requireNonNull(side));

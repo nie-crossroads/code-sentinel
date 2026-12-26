@@ -1,8 +1,12 @@
 package io.github.niecrossroads.codesentinel.cli;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -18,10 +22,18 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 在独立 JVM 上验收最终制品。临时仓库没有 HEAD，无需提交。 */
 class CliIT {
-    private static final Set<String> ENVIRONMENT = Set.of("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH");
+    private static final Set<String> ENVIRONMENT = Set.of("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "LANG", "LC_ALL");
 
     @TempDir
     Path temp;
+
+    @AfterEach
+    void releaseWindowsObjects() throws IOException {
+        if (java.io.File.separatorChar != '\\') return;
+        try (var paths = Files.walk(temp)) {
+            paths.filter(Files::isRegularFile).forEach(path -> path.toFile().setWritable(true));
+        }
+    }
 
     @ParameterizedTest(name = "{0} codesentinel {1}")
     @CsvSource(delimiter = '|', textBlock = """
@@ -35,8 +47,9 @@ class CliIT {
             S02 | review --format json,xml         | 2 | --format
             S02 | review --head abc                | 2 | --base
             S02 | review --open --format json      | 2 | html
-            P0.1 | review --staged --preview       | 2 | 预览尚未实现
-            P0.1 | review --format json            | 2 | 审查尚未实现
+            A02 | review --staged --preview        | 0 | 暂存区没有待审查的变更
+            A02 | review --staged                  | 0 | empty / none
+            A02 | review --staged --format json    | 0 | empty
             """)
     void verifyJar(String id, String args, int expected, String message) throws Exception {
         Path repo = Files.createDirectory(temp.resolve("test repo"));
@@ -69,10 +82,82 @@ class CliIT {
         String classes = Files.readString(temp.resolve("classes.log"));
         assertTrue(classes.contains(CodeSentinel.class.getName() + " source:"));
         for (String type : List.of("org.springframework.ai.", "java.net.Socket ", "java.net.ServerSocket ",
-                "java.nio.channels.SocketChannel ", "java.nio.channels.ServerSocketChannel ", "java.net.http.HttpClient ")) {
+                "java.nio.channels.ServerSocketChannel ", "java.net.http.HttpClient ")) {
             assertFalse(classes.contains("] " + type), type);
         }
-        System.out.println("旧报告内容及时间戳不变，未加载模型、TCP 连接或监听类。");
+        // S01/S02 不接触快照。采集快照时 JDK 的文件通道也会加载 SocketChannel 类型。
+        if (id.equals("S01") || id.equals("S02")) assertFalse(classes.contains("] java.nio.channels.SocketChannel "));
+        System.out.println("旧报告内容及时间戳不变，未加载模型、HTTP 客户端或监听类。");
+    }
+
+    @Test
+    void initialCommitAndExclusionsShareTheSameJsonPlan() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("test repo"));
+        assertEquals(0, run(repo, List.of("git", "init", "-q", "--template=", "-b", "main", "--object-format=sha256")));
+        String source = "金额 校验.java";
+        Files.writeString(repo.resolve(source), "\n\n\n\n\n\nclass Amount {} // STAGED_ONLY\n");
+        Files.writeString(repo.resolve(".env"), "MOCK_EXCLUDED");
+        Files.createDirectories(repo.resolve("generated"));
+        Files.writeString(repo.resolve("generated/Skip.java"), "MOCK_EXCLUDED");
+        Files.write(repo.resolve("data.bin"), new byte[]{0, 1});
+        assertEquals(0, run(repo, List.of("git", "add", "--force", "--", ".")));
+        Files.writeString(repo.resolve(source), "class Amount {} // WORKTREE_ONLY\n");
+        Files.writeString(repo.resolve("Extra.java"), "class Extra {}");
+        var previous = Files.createDirectories(repo.resolve(".codesentinel/reports")).resolve("latest.json");
+        Files.writeString(previous, "old result");
+        var index = Files.readAllBytes(repo.resolve(".git/index"));
+
+        var preview = json(repo, 0, "--staged", "--preview");
+        var review = json(repo, 2, "--staged");
+        var workspace = json(repo, 0, "--preview");
+        assertEquals("EMPTY_TREE", preview.get("base").asString());
+        assertEquals("preview", preview.get("status").asString());
+        assertEquals("not_implemented", review.get("status").asString());
+        assertEquals(preview.get("snapshotId"), review.get("snapshotId"));
+        assertEquals(preview.get("files"), review.get("files"));
+        assertEquals(1, preview.at("/summary/included").asInt());
+        assertEquals(3, preview.at("/summary/skipped").asInt());
+        assertEquals(2, workspace.at("/summary/included").asInt());
+        var target = preview.get("files").valueStream().filter(f -> f.get("path").asString().equals(source))
+                .findFirst().orElseThrow();
+        assertTrue(target.get("oldPath").isNull());
+        assertEquals("added", target.get("kind").asString());
+        assertEquals("new", target.get("side").asString());
+        assertEquals(7, target.at("/hunks/0/newCount").asInt());
+        assertEquals("old result", Files.readString(previous));
+        assertArrayEquals(index, Files.readAllBytes(repo.resolve(".git/index")));
+    }
+
+    @Test
+    void excludedOnlyIsEmptyAndReadFailureIsAnError() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("empty"));
+        assertEquals(0, run(repo, List.of("git", "init", "-q", "--template=", "-b", "main")));
+        Files.writeString(repo.resolve(".env"), "MOCK_EXCLUDED");
+        var empty = json(repo, 0);
+        assertEquals("empty", empty.get("status").asString());
+        assertEquals("none", empty.get("recommendation").asString());
+        assertEquals(1, empty.at("/summary/skipped").asInt());
+        Files.write(repo.resolve("Bad.java"), new byte[]{(byte) 0xff});
+        var failed = json(repo, 2, "--preview");
+        assertEquals("failed", failed.get("status").asString());
+        assertEquals(1, failed.at("/summary/failed").asInt());
+        assertTrue(Files.readString(temp.resolve("stderr")).contains("失败"));
+    }
+
+    private JsonNode json(Path repo, int expected, String... options) throws Exception {
+        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Xlog:class+load=info:file=../classes.log", "-jar", System.getProperty("cli.jar"),
+                "review", "--format", "json"));
+        command.addAll(List.of(options));
+        int exit = run(repo, command);
+        var out = Files.readString(temp.resolve("stdout"));
+        var err = Files.readString(temp.resolve("stderr"));
+        assertEquals(expected, exit, err);
+        assertEquals(exit == 0, err.isEmpty());
+        assertFalse((out + err).contains("MOCK_EXCLUDED"));
+        assertFalse(out.contains("STAGED_ONLY") || out.contains("WORKTREE_ONLY"));
+        assertFalse(Files.readString(temp.resolve("classes.log")).contains("] org.springframework.ai."));
+        return new JsonMapper().readTree(out);
     }
 
     private int run(Path repo, List<String> command) throws IOException, InterruptedException {

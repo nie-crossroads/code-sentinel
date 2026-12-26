@@ -10,6 +10,7 @@
 
     <modules>
         <module>sentinel-core</module>
+        <module>sentinel-git</module>
         <module>sentinel-cli</module>
     </modules>
 
@@ -21,6 +22,7 @@
         <spring-ai.version>2.1.0</spring-ai.version>
         <spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
         <picocli.version>4.7.7</picocli.version>
+        <java-diff-utils.version>4.15</java-diff-utils.version>
         <surefire.version>3.5.4</surefire.version>
     </properties>
 
@@ -51,6 +53,16 @@
                 <groupId>io.github.niecrossroads</groupId>
                 <artifactId>sentinel-core</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.niecrossroads</groupId>
+                <artifactId>sentinel-git</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.java-diff-utils</groupId>
+                <artifactId>java-diff-utils</artifactId>
+                <version>${java-diff-utils.version}</version>
             </dependency>
             <dependency>
                 <groupId>info.picocli</groupId>

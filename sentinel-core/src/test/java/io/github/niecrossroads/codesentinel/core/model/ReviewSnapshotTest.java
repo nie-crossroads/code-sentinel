@@ -25,6 +25,8 @@ class ReviewSnapshotTest {
         assertEquals(1, snapshot.changes().size());
         var reader = snapshot.readerFor(group);
         assertEquals("NEW A.java", reader.readFile("A.java", ReviewSnapshot.Side.NEW).orElseThrow());
+        assertEquals("OLD Old.java", reader.readFile("Old.java", ReviewSnapshot.Side.OLD).orElseThrow());
+        assertThrows(IllegalArgumentException.class, () -> reader.readFile("Old.java", ReviewSnapshot.Side.NEW));
         assertEquals("OLD Context.java", reader.readFile("Context.java", ReviewSnapshot.Side.OLD).orElseThrow());
     }
 

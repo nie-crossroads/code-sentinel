@@ -2,7 +2,7 @@
 
 码哨是面向 Java / Spring 项目的只读代码审查 Agent。开发者可以在提交前检查即将提交的代码，团队可以在 PR / MR 中查看同一套审查结果。代码升级、漏洞修复和自动改写源码由其他项目承担。
 
-**当前进度**　P0.1 已提供可执行 CLI，支持查看帮助、版本和校验审查参数。Git 快照与预览从 P0.2 开始开发。当前执行审查或预览会提示“尚未实现”并返回 2，不读取业务代码、不请求模型、不写报告。
+**当前进度**　P0.2 支持离线预览暂存区或工作区。清单列出比较基准、快照标识、文件变更、行号和筛选原因。模型审查与正式报告尚未接入。
 
 | 项目标识 | 约定 |
 | --- | --- |
@@ -13,7 +13,7 @@
 
 ## 构建与试用
 
-准备 JDK 25 和 Git。首次构建需要下载 Maven 依赖，无需模型密钥、数据库或 Docker。本机在项目根目录运行以下命令，启动脚本使用 `PATH` 中的 Java 25。
+准备 JDK 25 和支持 `git cat-file --batch-command` 的 Git。首次构建需要下载 Maven 依赖，无需模型密钥、数据库或 Docker。本机在项目根目录运行以下命令，启动脚本使用 `PATH` 中的 Java 25。
 
 ```powershell
 .\mvn-local.cmd -v
@@ -25,12 +25,29 @@
 
 其他环境可用 Maven Wrapper 构建，Windows 使用 `.\mvnw.cmd clean verify`，Linux / macOS 使用 `sh ./mvnw clean verify`。构建后也可直接运行 `java -jar sentinel-cli/target/codesentinel.jar --help`。
 
-`verify` 会在临时 Git 仓库中运行打包后的 JAR。S01 检查帮助、版本和无凭据启动，S02 检查非法参数、退出码和旧报告保护。可以手动复测下面两条命令，预期均在标准错误流提示原因并返回 2。
+`verify` 在临时 Git 仓库中构造测试基线，检查 SHA-1 和 SHA-256 对象、部分暂存、冲突、删除、重命名与只读性，并运行打包后的 JAR。可以手动复测下面两条命令，预期均在标准错误流提示原因并返回 2。
 
 ```powershell
 .\codesentinel.cmd review --staged --base main
 .\codesentinel.cmd review --format xml
 ```
+
+## 预览本次变更
+
+构建后，在项目根目录保存启动脚本的绝对路径。进入要检查的 Git 仓库后，在同一 PowerShell 会话中调用它。JSON 清单可以保存到被审仓库外。
+
+```powershell
+$cli = (Resolve-Path .\codesentinel.cmd).Path
+# 进入待检查的仓库后执行
+& $cli review --staged --preview
+& $cli review --preview
+& $cli review --staged --preview --format json > (Join-Path $env:TEMP 'codesentinel-plan.json')
+```
+
+- `--staged` 从索引对象读取目标及上下文。默认工作区模式取磁盘最终内容，包括 Git 未忽略的未追踪文件。两种模式均与 HEAD 比较，首次提交与空树比较。
+- 修改范围用 `-旧起点,行数 +新起点,行数` 表示。删除保留旧路径和旧行号。生成物、敏感路径、已知二进制扩展名和非 Java 文件在读取正文前排除。清单不含源码。
+- 预览成功返回 0。没有变更或全部排除时显示 `empty / none`，返回 0。索引冲突、采集持续不稳定或文件处理失败返回 2。非空范围省略 `--preview` 时仍列出选择结果，提示尚未执行模型审查并返回 2。
+- 工作区以采集前后的文件属性、HEAD 和索引核对一致性，最多尝试 3 次，无法提供跨文件事务保证。源文件限 UTF-8、单个 1 MiB，快照正文合计限 32 MiB，单项变更两侧合计限 20,000 行。超限的目标标为失败。
 
 ## 技术方案
 
@@ -67,7 +84,7 @@ flowchart TD
 
 ## 目标仓库速览
 
-目前已有根 POM、Maven Wrapper、`sentinel-core`、`sentinel-cli`、构建工作流和数据库基线。其余模块按下列规划逐步接入。
+目前已有根 POM、Maven Wrapper、`sentinel-core`、`sentinel-git`、`sentinel-cli`、构建工作流和数据库基线。其余模块按下列规划逐步接入。
 
 ```text
 code-sentinel/

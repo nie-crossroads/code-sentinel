@@ -1,6 +1,6 @@
 package io.github.niecrossroads.codesentinel.core.model;
 
-final class Checks {
+public final class Checks {
     private Checks() {}
 
     static void text(String value, String field) {
@@ -10,7 +10,7 @@ final class Checks {
     }
 
     // 快照统一使用仓库相对路径。实际文件边界和符号链接由快照适配器检查。
-    static void path(String path) {
+    public static void path(String path) {
         text(path, "文件路径");
         if (path.indexOf('\\') >= 0 || path.indexOf('\0') >= 0 || path.indexOf(':') >= 0) {
             throw new IllegalArgumentException("需要仓库相对路径");

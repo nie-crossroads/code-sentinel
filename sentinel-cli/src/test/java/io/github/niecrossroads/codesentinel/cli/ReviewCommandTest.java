@@ -61,7 +61,7 @@ class ReviewCommandTest {
             review --preview --open         | --open
             review --staged --head abc      | --base
             review --unknown                | 无法识别
-            review                          | 尚未实现
+            review --commit abc             | 尚未实现
             review --base main              | 尚未实现
             report list                     | 尚未实现
             scan --path src                 | 尚未实现
