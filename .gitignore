@@ -1,0 +1,41 @@
+# Java / Maven
+target/
+out/
+*.class
+*.hprof
+hs_err_pid*
+*.log
+
+# IDE and OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local review data and credentials
+.codesentinel/
+.env
+.env.*
+!.env.example
+codesentinel.local.yml
+application-local.yml
+application-local.properties
+*.pem
+*.key
+*.p12
+*.jks
+*.dump
+
+# Frontend
+node_modules/
+.pnpm-store/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Unrelated local demo
+/pelican.html
+
+# 自定义
+docs/
