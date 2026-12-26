@@ -2,7 +2,7 @@
 
 码哨是面向 Java / Spring 项目的只读代码审查 Agent。开发者可以在提交前检查即将提交的代码，团队可以在 PR / MR 中查看同一套审查结果。代码升级、漏洞修复和自动改写源码由其他项目承担。
 
-**当前进度**　已完成方案设计和离线报告原型。仓库里还没有可执行的审查引擎、CLI 或 CI 集成。下文命令和配置描述目标行为。
+**当前进度**　P0.1 已提供可执行 CLI，支持查看帮助、版本和校验审查参数。Git 快照与预览从 P0.2 开始开发。当前执行审查或预览会提示“尚未实现”并返回 2，不读取业务代码、不请求模型、不写报告。
 
 | 项目标识 | 约定 |
 | --- | --- |
@@ -11,9 +11,30 @@
 | 项目配置 | 仓库根目录的 `codesentinel.yml` |
 | 本地输出 | `.codesentinel/`，建议在接入项目中忽略该目录 |
 
+## 构建与试用
+
+准备 JDK 25 和 Git。首次构建需要下载 Maven 依赖，无需模型密钥、数据库或 Docker。本机在项目根目录运行以下命令，启动脚本使用 `PATH` 中的 Java 25。
+
+```powershell
+.\mvn-local.cmd -v
+.\mvn-local.cmd clean verify
+.\codesentinel.cmd --help
+.\codesentinel.cmd --version
+.\codesentinel.cmd review --help
+```
+
+其他环境可用 Maven Wrapper 构建，Windows 使用 `.\mvnw.cmd clean verify`，Linux / macOS 使用 `sh ./mvnw clean verify`。构建后也可直接运行 `java -jar sentinel-cli/target/codesentinel.jar --help`。
+
+`verify` 会在临时 Git 仓库中运行打包后的 JAR。S01 检查帮助、版本和无凭据启动，S02 检查非法参数、退出码和旧报告保护。可以手动复测下面两条命令，预期均在标准错误流提示原因并返回 2。
+
+```powershell
+.\codesentinel.cmd review --staged --base main
+.\codesentinel.cmd review --format xml
+```
+
 ## 技术方案
 
-采用 Java 25、Maven 3.9.16 和 Picocli 构建本地 CLI。Spring AI 通过 OpenAI 兼容接口访问云端模型，Spring AI Alibaba 负责多轮取证。仅在用户授权后发送必要的代码片段。
+采用 Java 25、Maven 3.9.16 和 Picocli 构建本地 CLI。`sentinel-core` 的生产代码仅依赖 JDK。`sentinel-cli` 在测试中通过 Spring AI 的模拟模型验证一次只读工具调用和结构化响应。后续计划通过 OpenAI 兼容接口访问云端模型，由 Spring AI Alibaba 负责多轮取证。仅在用户授权后发送必要的代码片段。
 
 后续团队服务使用 MyBatis、PostgreSQL 和 Flyway。前端使用 pnpm。详细设计、备用 PNG 和验收样例保存在本地 docs/index.md 所指向的目录中，不随仓库发布。
 
@@ -46,7 +67,7 @@ flowchart TD
 
 ## 目标仓库速览
 
-下列为开发规划。
+目前已有根 POM、Maven Wrapper、`sentinel-core`、`sentinel-cli`、构建工作流和数据库基线。其余模块按下列规划逐步接入。
 
 ```text
 code-sentinel/
