@@ -11,6 +11,7 @@
 | Maven 坐标 | `io.github.niecrossroads:code-sentinel:0.1.0-SNAPSHOT` |
 | 命令 | `codesentinel` |
 | 项目配置 | 仓库根目录的 `codesentinel.yml` |
+| 本机配置 | 码哨工程根目录的 `codesentinel.local.yml`，Git 已忽略 |
 | 本地输出 | `.codesentinel/`，建议在接入项目中忽略该目录 |
 
 ## 构建与试用
@@ -68,7 +69,24 @@ $cli = (Resolve-Path .\codesentinel.cmd).Path
 
 ## 按组审查
 
-先用 `--preview` 确认范围。在受信任的本机或 CI 环境中设置 `CODESENTINEL_BASE_URL`（HTTPS 基础地址，程序追加 `/chat/completions`）、`CODESENTINEL_MODEL` 和 `CODESENTINEL_API_KEY`。密钥由本机密钥存储或 CI 注入，勿写进项目文件、脚本或命令历史。
+先用 `--preview` 确认范围。在码哨工程根目录（与 `codesentinel.cmd` 同级）创建 `codesentinel.local.yml`，配置已获准使用的模型地址、模型名和密钥。单独分发 JAR 时，将配置放在 JAR 旁边。CLI 从自身位置定位配置，不在被审仓库中搜索。
+
+```yaml
+model:
+  baseUrl: "https://example.invalid/v1"
+  name: "your-model"
+  apiKey: ""
+database:
+  url: ""
+  username: ""
+  password: ""
+  schema: sentinel
+```
+
+- `CODESENTINEL_BASE_URL` 和 `CODESENTINEL_MODEL` 分别覆盖 `model.baseUrl` 和 `model.name`。程序在 HTTPS 基础地址后追加 `/chat/completions`。没有本机配置文件时，仍可通过这两个变量和 `CODESENTINEL_API_KEY` 运行。
+- `model.apiKey` 和 `database.password` 可直接填写在本机文件中。凭据按明文保存，请限制文件读取权限，勿提交或分享。共享配置 `codesentinel.yml` 中不放凭据。
+- 环境变量 `CODESENTINEL_API_KEY` 和 `CODESENTINEL_DB_PASSWORD` 优先于文件值。若通过环境变量切换模型地址，须同时提供该地址对应的密钥。也可通过 `model.apiKeyEnv` 和 `database.passwordEnv` 指定其他以 `CODESENTINEL_` 开头的环境变量名。
+- `database` 预留 PostgreSQL 的 JDBC 地址、用户名、密码和 schema。当前 CLI 只解析配置，不连接数据库。
 
 **`--allow-cloud` 授权本次外发**，内容包括目标和关联上下文的路径、符号、变更、必要的源码片段与工具结果。仅在已获准使用相应端点和代码后执行。预览、静态证据和空输入都不会发起模型请求。
 

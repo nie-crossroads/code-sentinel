@@ -62,7 +62,7 @@ final class ReviewCommand implements Callable<Integer> {
     @Option(names = "--open", description = "生成 HTML 后打开报告")
     private boolean open;
 
-    @Option(names = "--allow-cloud", description = "授权将本轮目标、相关路径、符号及源码片段发送到环境变量指定的模型")
+    @Option(names = "--allow-cloud", description = "授权将本轮目标、相关路径、符号及源码片段发送到本机配置的模型")
     private boolean allowCloud;
 
     @Option(names = "--concurrency", description = "并发组数，默认 4")
@@ -141,23 +141,29 @@ final class ReviewCommand implements Callable<Integer> {
         String provider = "offline";
         var selected = reviewer;
         if (selected == null && plan.count(Selection.INCLUDED) > 0) {
-            String url = System.getenv("CODESENTINEL_BASE_URL");
-            model = System.getenv("CODESENTINEL_MODEL");
-            String key = System.getenv("CODESENTINEL_API_KEY");
-            if (!allowCloud || url == null || url.isBlank() || model == null || model.isBlank() || key == null || key.isBlank()) {
-                var output = new PlanOutput(plan);
-                out.print(json ? output.json() : output.console());
-                out.flush();
-                err.println(output.message());
-                return 2;
+            if (!allowCloud) return unavailable(plan, json, null);
+            LocalConfig.Model config;
+            try {
+                config = LocalConfig.load().model();
+            } catch (IOException invalid) {
+                return unavailable(plan, json, "无法读取 codesentinel.local.yml，请检查文件权限、YAML 格式和配置字段。");
+            }
+            model = config.name();
+            if (config.baseUrl() == null || config.baseUrl().isBlank() || model == null || model.isBlank()) {
+                return unavailable(plan, json, "请在 codesentinel.local.yml 设置 model.baseUrl 和 model.name，"
+                        + "或设置 CODESENTINEL_BASE_URL 和 CODESENTINEL_MODEL。");
+            }
+            String key = config.apiKey();
+            if (key == null || key.isBlank()) {
+                return unavailable(plan, json, "未提供模型密钥，请检查本机 model.apiKey 或密钥环境变量（默认 CODESENTINEL_API_KEY）。"
+                        + "通过环境变量切换模型地址时需同时提供密钥。");
             }
             try {
-                var base = java.net.URI.create(url);
+                var base = java.net.URI.create(config.baseUrl());
                 selected = ApplicationWiring.cloud(base, model, key, plan.request().budget().timeoutPerGroup());
                 provider = base.getHost();
             } catch (IllegalArgumentException invalid) {
-                err.println("请检查 CODESENTINEL_BASE_URL（HTTPS 基础地址）、CODESENTINEL_MODEL 与密钥。");
-                return 2;
+                return unavailable(plan, json, "请检查模型的 HTTPS 基础地址、模型名和密钥配置。");
             }
             err.printf("正在审查 %s，向 %s 的 %s 发送目标和相关上下文的路径、符号及源码片段。%n",
                     PlanOutput.lower(plan.request().scope()), provider, model);
@@ -174,6 +180,15 @@ final class ReviewCommand implements Callable<Integer> {
             return 2;
         }
         return 0;
+    }
+
+    private int unavailable(ReviewPlan plan, boolean json, String reason) {
+        var output = new PlanOutput(plan, reason);
+        var command = spec.commandLine();
+        command.getOut().print(json ? output.json() : output.console());
+        command.getOut().flush();
+        command.getErr().println(output.message());
+        return 2;
     }
 
     ReviewRequest toRequest() {

@@ -11,7 +11,11 @@ import java.util.Locale;
 import static io.github.codesentinel.core.model.ReviewSnapshot.Selection.*;
 
 /** 仅导出清单字段，不序列化读取器、原文或运行配置。 */
-record PlanOutput(ReviewPlan plan) {
+record PlanOutput(ReviewPlan plan, String configurationError) {
+    PlanOutput(ReviewPlan plan) {
+        this(plan, null);
+    }
+
     private boolean staged() {
         return plan.request().scope() == ReviewRequest.Scope.STAGED;
     }
@@ -23,6 +27,7 @@ record PlanOutput(ReviewPlan plan) {
     }
 
     String message() {
+        if (configurationError != null) return configurationError;
         if (plan.failed()) return "有文件未能冻结或生成变更范围，请检查失败原因后重试。";
         if (plan.empty()) {
             if (!plan.snapshot().changes().isEmpty()) return "全部变更已被内置规则排除。";
@@ -30,8 +35,8 @@ record PlanOutput(ReviewPlan plan) {
                     : "工作区没有待审查的变更。";
         }
         return plan.request().preview() ? "仅预览范围，未调用模型或生成报告。"
-                : "未执行模型审查。请在受信任的本机环境设置 CODESENTINEL_BASE_URL、CODESENTINEL_MODEL 和 "
-                + "CODESENTINEL_API_KEY，确认允许外发后指定 --allow-cloud。离线可用 --preview 或 --evidence。";
+                : "未执行模型审查。请通过 codesentinel.local.yml 或环境变量配置模型，"
+                + "确认允许外发后指定 --allow-cloud。离线可用 --preview 或 --evidence。";
     }
 
     String console() {

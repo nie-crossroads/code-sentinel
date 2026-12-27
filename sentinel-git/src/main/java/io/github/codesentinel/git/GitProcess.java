@@ -84,7 +84,7 @@ final class GitProcess {
         var builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
         var env = builder.environment();
         env.keySet().removeIf(k -> k.toUpperCase(Locale.ROOT).startsWith("GIT_")
-                || k.equalsIgnoreCase("CODESENTINEL_API_KEY"));
+                || k.toUpperCase(Locale.ROOT).startsWith("CODESENTINEL_"));
         env.put("GIT_NO_LAZY_FETCH", "1");
         env.put("GIT_TERMINAL_PROMPT", "0");
         env.put("LC_ALL", "C");

@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.jar.JarFile;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -88,6 +89,47 @@ class CliIT {
         // S01/S02 不接触快照。采集快照时 JDK 的文件通道也会加载 SocketChannel 类型。
         if (id.equals("S01") || id.equals("S02")) assertFalse(classes.contains("] java.nio.channels.SocketChannel "));
         System.out.println("旧报告内容及时间戳不变，未加载模型、HTTP 客户端或监听类。");
+    }
+
+    @Test
+    void localConfigIsNeverPackaged() throws IOException {
+        try (var jar = new JarFile(System.getProperty("cli.jar"))) {
+            assertFalse(jar.stream().anyMatch(entry -> entry.getName().endsWith("codesentinel.local.yml")));
+        }
+    }
+
+    @Test
+    void loadsOnlyTheToolsConfigAfterCloudAuthorization() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("reviewed repo"));
+        assertEquals(0, run(repo, List.of("git", "init", "-q", "--template=", "-b", "main")));
+        Files.writeString(repo.resolve("Demo.java"), "class Demo {}");
+        Files.writeString(repo.resolve("codesentinel.local.yml"), "model: {apiKey: MOCK_EXCLUDED}");
+        assertEquals(0, run(repo, List.of("git", "add", "-f", "--", ".")));
+
+        Path home = Files.createDirectory(temp.resolve("tool home"));
+        Path jar = Files.copy(Path.of(System.getProperty("cli.jar")), home.resolve("codesentinel.jar"));
+        Path config = Files.writeString(home.resolve("codesentinel.local.yml"), """
+                model:
+                  baseUrl: https://example.invalid
+                  name: mock
+                database:
+                  schema: sentinel
+                """);
+        // 子进程没有密钥。能走到密钥检查即表明已从工具目录加载模型，且未使用被审仓库的配置。
+        var missingKey = jsonUsing(jar, repo, 2, "--allow-cloud");
+        assertTrue(missingKey.get("message").asString().contains("CODESENTINEL_API_KEY"));
+        assertEquals(1, missingKey.at("/coverage/failed").asInt());
+        assertEquals(1, missingKey.at("/coverage/skipped").asInt());
+
+        Files.writeString(config, "database: {password: MOCK_EXCLUDED, unknown: invalid}");
+        var invalid = jsonUsing(jar, repo, 2, "--allow-cloud");
+        assertTrue(invalid.get("message").asString().contains("无法读取 codesentinel.local.yml"));
+        assertEquals("preview", jsonUsing(jar, repo, 0, "--preview", "--allow-cloud").get("status").asString());
+        assertFalse(Files.readString(temp.resolve("classes.log")).contains(LocalConfig.class.getName() + " source:"));
+        assertEquals("evidence", jsonUsing(jar, repo, 0, "--evidence", "--allow-cloud").get("status").asString());
+        assertFalse(Files.readString(temp.resolve("classes.log")).contains(LocalConfig.class.getName() + " source:"));
+        assertTrue(jsonUsing(jar, repo, 2).get("message").asString().contains("--allow-cloud"));
+        assertFalse(Files.readString(temp.resolve("classes.log")).contains(LocalConfig.class.getName() + " source:"));
     }
 
     @Test
@@ -236,8 +278,12 @@ class CliIT {
     }
 
     private JsonNode json(Path repo, int expected, String... options) throws Exception {
+        return jsonUsing(Path.of(System.getProperty("cli.jar")), repo, expected, options);
+    }
+
+    private JsonNode jsonUsing(Path jar, Path repo, int expected, String... options) throws Exception {
         var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Xlog:class+load=info:file=../classes.log", "-jar", System.getProperty("cli.jar"),
+                "-Xlog:class+load=info:file=../classes.log", "-jar", jar.toString(),
                 "review", "--format", "json"));
         command.addAll(List.of(options));
         int exit = run(repo, command);
