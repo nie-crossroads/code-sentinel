@@ -44,11 +44,16 @@ record ToolSpec(String name, String description, List<Integer> lines, List<Strin
                 RESOLVE, new ToolSpec("finishReview", "通读全部变更后没有待报告问题，说明判定依据并显式结束", "reason"));
     }
 
+    static final List<ToolSpec> FULL = List.of(
+            new ToolSpec("submitFinding", "选择本片目标的 file 编号和原文行号 line，引用根因所在的非空行",
+                    "file", "line", "rule", "severity", "title", "trigger", "impact", "advice", "verify"),
+            RESOLVE, new ToolSpec("finishReview", "本片所有目标已审完且无待复核候选，简述依据并结束", "reason"));
+
     private static final Map<String, List<String>> VALUES = Map.ofEntries(
             entry("severity", List.of("high", "medium", "low")), entry("side", List.of("new", "old")),
             entry("assessment", List.of("violated", "protected", "unproven")),
             entry("decision", List.of("confirm", "withdraw")), entry("next", List.of("finish", "continue")));
-    private static final Set<String> NUMBERS = Set.of("start", "end", "line", "offset");
+    private static final Set<String> NUMBERS = Set.of("start", "end", "line", "offset", "file");
 
     ToolDefinition definition() {
         var properties = new LinkedHashMap<String, Object>();

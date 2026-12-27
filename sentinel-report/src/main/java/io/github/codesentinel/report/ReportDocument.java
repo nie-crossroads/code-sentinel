@@ -72,7 +72,8 @@ public record ReportDocument(
         }).toList();
         String scope = lower(report.request().scope());
         String message = switch (report.status()) {
-            case EMPTY -> counts.total() != 0 ? "全部变更已被内置规则排除。"
+            case EMPTY -> scope.equals("full") ? "工作区没有可纳入全量审查的 Java 文件。"
+                    : counts.total() != 0 ? "全部变更已被内置规则排除。"
                     : scope.equals("staged") ? "暂存区没有待审查的变更，可用 review --preview 查看工作区。" : "工作区没有待审查的变更。";
             case PARTIAL, FAILED -> Objects.requireNonNullElse(report.snapshotFailure(), "审查未完成，请检查失败原因和预算后重试。");
             case COMPLETE -> switch (report.recommendation()) {

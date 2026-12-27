@@ -55,7 +55,7 @@ final class DiffParser {
         }
         boolean matchEdits = (long) removed.size() * added.size() <= 256;
         for (String path : added) {
-            String source = matchEdits ? similar(removed, before, after.get(path)) : null;
+            String source = matchEdits && !removed.isEmpty() ? similar(removed, before, after.get(path)) : null;
             if (source != null) removed.remove(source);
             changes.add(change(source, path, source == null ? null : before.get(source), after.get(path)));
         }
@@ -102,39 +102,40 @@ final class DiffParser {
             return new Change(oldPath, newPath, old.selection(), old.reason(), List.of());
         String before = old == null ? "" : old.text();
         String after = current == null ? "" : current.text();
-        if (before.lines().limit(MAX_DIFF_LINES + 1).count()
-                + after.lines().limit(MAX_DIFF_LINES + 1).count() > MAX_DIFF_LINES) {
+        int oldLines = (int) before.lines().limit(MAX_DIFF_LINES + 1).count();
+        int newLines = (int) after.lines().limit(MAX_DIFF_LINES + 1).count();
+        if (oldLines + newLines > MAX_DIFF_LINES) {
             return new Change(oldPath, newPath, FAILED, "变更文件两侧总行数超过 20000", List.of());
+        }
+        // 全量和新文件只需计数，避免为整份源码分配逐行字符串和差异列表。
+        if (oldLines == 0 || newLines == 0) {
+            var hunks = oldLines == newLines ? List.<Hunk>of() : List.of(
+                    new Hunk(oldLines == 0 ? 0 : 1, oldLines, newLines == 0 ? 0 : 1, newLines));
+            return new Change(oldPath, newPath, INCLUDED, null, hunks);
         }
         var left = lines(before);
         var right = lines(after);
         var hunks = new ArrayList<Hunk>();
-        if (left.isEmpty() || right.isEmpty()) {
-            if (!left.isEmpty() || !right.isEmpty()) {
-                hunks.add(new Hunk(left.isEmpty() ? 0 : 1, left.size(), right.isEmpty() ? 0 : 1, right.size()));
-            }
-        } else {
-            var patch = DiffUtils.diff(left, right, new MyersDiffWithLinearSpace<>());
-            for (var delta : patch.getDeltas()) {
-                var a = delta.getSource();
-                var b = delta.getTarget();
-                int oldOffset = a.getPosition(), newOffset = b.getPosition();
-                int oldCount = a.size(), newCount = b.size();
-                // 线性空间算法常把替换拆成连续的插入和删除，合并为一个变更区间。
-                if (!hunks.isEmpty()) {
-                    var last = hunks.getLast();
-                    int previousOld = last.oldStart() - Math.min(1, last.oldCount());
-                    int previousNew = last.newStart() - Math.min(1, last.newCount());
-                    if (previousOld + last.oldCount() == oldOffset && previousNew + last.newCount() == newOffset) {
-                        hunks.removeLast();
-                        oldOffset = previousOld;
-                        newOffset = previousNew;
-                        oldCount += last.oldCount();
-                        newCount += last.newCount();
-                    }
+        var patch = DiffUtils.diff(left, right, new MyersDiffWithLinearSpace<>());
+        for (var delta : patch.getDeltas()) {
+            var a = delta.getSource();
+            var b = delta.getTarget();
+            int oldOffset = a.getPosition(), newOffset = b.getPosition();
+            int oldCount = a.size(), newCount = b.size();
+            // 线性空间算法常把替换拆成连续的插入和删除，合并为一个变更区间。
+            if (!hunks.isEmpty()) {
+                var last = hunks.getLast();
+                int previousOld = last.oldStart() - Math.min(1, last.oldCount());
+                int previousNew = last.newStart() - Math.min(1, last.newCount());
+                if (previousOld + last.oldCount() == oldOffset && previousNew + last.newCount() == newOffset) {
+                    hunks.removeLast();
+                    oldOffset = previousOld;
+                    newOffset = previousNew;
+                    oldCount += last.oldCount();
+                    newCount += last.newCount();
                 }
-                hunks.add(new Hunk(oldOffset + Math.min(1, oldCount), oldCount, newOffset + Math.min(1, newCount), newCount));
             }
+            hunks.add(new Hunk(oldOffset + Math.min(1, oldCount), oldCount, newOffset + Math.min(1, newCount), newCount));
         }
         return new Change(oldPath, newPath, INCLUDED, null, hunks);
     }

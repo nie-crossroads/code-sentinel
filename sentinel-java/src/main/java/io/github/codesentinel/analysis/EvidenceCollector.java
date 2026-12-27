@@ -7,6 +7,7 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import io.github.codesentinel.analysis.parser.SourceUnit;
 import io.github.codesentinel.analysis.rules.DataEvidence;
+import io.github.codesentinel.analysis.rules.AddressTruncation;
 import io.github.codesentinel.analysis.rules.UpdateBinding;
 import io.github.codesentinel.analysis.rules.ArithmeticEvidence;
 import io.github.codesentinel.analysis.rules.DecimalConversion;
@@ -16,6 +17,7 @@ import io.github.codesentinel.analysis.rules.SemaphoreEvidence;
 import io.github.codesentinel.analysis.rules.AssertionEvidence;
 import io.github.codesentinel.analysis.rules.EmptyMatch;
 import io.github.codesentinel.analysis.spring.TransactionEvidence;
+import io.github.codesentinel.analysis.spring.TransactionDeletion;
 import io.github.codesentinel.analysis.symbol.SnapshotSymbols;
 import io.github.codesentinel.core.model.CodeAnalysis.Link;
 import io.github.codesentinel.core.model.CodeEvidence;
@@ -29,6 +31,7 @@ import static io.github.codesentinel.core.model.CodeEvidence.*;
 final class EvidenceCollector {
     private final SnapshotSymbols index;
     private final Set<Link> links;
+    private final TransactionDeletion deletion = new TransactionDeletion();
 
     EvidenceCollector(SnapshotSymbols index, Set<Link> links) {
         this.index = index;
@@ -141,7 +144,9 @@ final class EvidenceCollector {
         }
         result.add(file.evidence(call, Kind.CALL, symbol, caller, reason, detail));
         TransactionEvidence.inspect(file, call, caller, symbol, target, result, index);
+        deletion.inspect(file, call, caller, symbol, target, index, result);
         DataEvidence.inspect(file, call, caller, symbol, target, result);
+        AddressTruncation.inspect(file, call, caller, symbol, target, result);
         UpdateBinding.inspect(file, call, caller, symbol, target, index, result);
         if ("java.math.BigDecimal.divide(java.math.BigDecimal)".equals(symbol)) {
             ArithmeticEvidence.division(file, call, caller, symbol, result);

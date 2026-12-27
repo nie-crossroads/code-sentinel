@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -161,6 +162,53 @@ class GitSnapshotProviderTest {
         assertEquals(2, capture(WORKSPACE).changes().size());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"sha1", "sha256"})
+    void fullUsesOnlyCurrentJavaSourcesAndKeepsCleanTrackedFiles(String format) throws Exception {
+        init(format);
+        baseline();
+        assertTrue(capture(WORKSPACE).changes().isEmpty());
+        assertEquals(Set.of(FEE, HELPER), capture(FULL).reader().paths(NEW));
+        write(FEE, STAGE);
+        write("Removed.java", "class Removed {}");
+        git("add", "--", FEE, "Removed.java");
+        Files.delete(repo.resolve("Removed.java"));
+        write(FEE, DISK);
+        write(EXTRA, "class OnlyInWorkspace {}\r\n// second");
+        write("ignored/Hidden.java", "hidden");
+        write("target/Generated.java", "generated");
+        write("secrets/Key.java", "secret");
+        write("README.md", "not a target");
+        write("codesentinel.yml", "policy: {failOn: high}");
+        var before = state();
+        byte[] index = Files.readAllBytes(repo.resolve(".git/index"));
+        var reads = new ArrayList<String>();
+        var provider = new GitSnapshotProvider(repo.resolve("src"), reads::add, () -> {});
+        var local = provider.captureLocal(request(FULL, false), true);
+        var full = local.snapshot();
+        assertEquals("policy: {failOn: high}", local.settings());
+        assertEquals("EMPTY_TREE", full.base());
+        assertEquals("workspace", full.target());
+        assertEquals(List.of(FEE, HELPER, EXTRA), reads);
+        assertEquals(Set.of(FEE, HELPER, EXTRA), full.reader().paths(NEW));
+        assertTrue(full.reader().paths(OLD).isEmpty());
+        assertEquals(DISK, full.reader().readFile(FEE, NEW).orElseThrow());
+        assertEquals(5, full.changes().size());
+        assertTrue(full.changes().stream().allMatch(c -> c.kind() == Kind.ADDED));
+        assertEquals(List.of("secrets/Key.java", "target/Generated.java"), full.changes().stream()
+                .filter(c -> c.selection() == Selection.SKIPPED).map(Change::path).toList());
+        assertEquals(List.of(new Hunk(0, 0, 1, 9)), full.changes().stream()
+                .filter(c -> FEE.equals(c.path())).findFirst().orElseThrow().hunks());
+        assertEquals(List.of(new Hunk(0, 0, 1, 2)), full.changes().stream()
+                .filter(c -> EXTRA.equals(c.path())).findFirst().orElseThrow().hunks());
+        assertEquals(full.id(), capture(FULL).id());
+        assertArrayEquals(index, Files.readAllBytes(repo.resolve(".git/index")));
+        assertEquals(before, state());
+        write(FEE, "class Changed {}");
+        assertEquals(DISK, full.reader().readFile(FEE, NEW).orElseThrow());
+        assertNotEquals(full.id(), capture(FULL).id());
+    }
+
     @Test
     void initialUsesEmptyTreeAndNewSide() throws Exception {
         init("sha256");
@@ -259,7 +307,7 @@ class GitSnapshotProviderTest {
         gitInput("0 " + "0".repeat(first.length()) + "\t" + FEE + "\n100644 " + first + " 2\t" + FEE
                 + "\n100644 " + second + " 3\t" + FEE + "\n", "update-index", "--index-info");
         String before = git("ls-files", "--stage");
-        for (var scope : List.of(STAGED, WORKSPACE)) {
+        for (var scope : List.of(STAGED, WORKSPACE, FULL)) {
             var provider = new GitSnapshotProvider(repo, path -> fail("不应读入正文"), () -> {});
             var error = assertThrows(IOException.class, () -> provider.capture(request(scope, false)));
             assertTrue(error.getMessage().contains("冲突"), error.getMessage());
@@ -267,19 +315,20 @@ class GitSnapshotProviderTest {
         assertEquals(before, git("ls-files", "--stage"));
     }
 
-    @Test
-    void retriesTransientEditsAndRejectsUnstableWorkspace() throws Exception {
+    @ParameterizedTest
+    @EnumSource(value = ReviewRequest.Scope.class, names = {"WORKSPACE", "FULL"})
+    void retriesTransientEditsAndRejectsUnstableWorkspace(ReviewRequest.Scope scope) throws Exception {
         init("sha1");
         write(FEE, STAGE);
         var attempts = new AtomicInteger();
         var transientChange = new GitSnapshotProvider(repo, path -> {}, () -> {
             if (attempts.incrementAndGet() == 1) write(FEE, DISK);
         });
-        assertEquals(DISK, transientChange.capture(request(WORKSPACE, true)).reader().readFile(FEE, NEW).orElseThrow());
+        assertEquals(DISK, transientChange.capture(request(scope, true)).reader().readFile(FEE, NEW).orElseThrow());
         assertEquals(2, attempts.get());
         attempts.set(0);
         var unstable = new GitSnapshotProvider(repo, path -> {}, () -> write(FEE, "x".repeat(attempts.incrementAndGet())));
-        var error = assertThrows(IOException.class, () -> unstable.capture(request(WORKSPACE, true)));
+        var error = assertThrows(IOException.class, () -> unstable.capture(request(scope, true)));
         assertTrue(error.getMessage().contains("持续变化"));
         assertEquals(3, attempts.get());
     }
@@ -340,6 +389,9 @@ class GitSnapshotProviderTest {
             assertEquals(List.of(), snapshot.changes());
             assertTrue(snapshot.reader().readFile("Big.java", NEW).isEmpty());
         }
+        var full = capture(FULL);
+        assertEquals(Selection.FAILED, full.changes().getFirst().selection());
+        assertTrue(full.reader().paths(NEW).isEmpty());
     }
 
     @Test
@@ -349,7 +401,7 @@ class GitSnapshotProviderTest {
         write("Big.java", "a".repeat(1024 * 1024 + 1));
         Files.write(repo.resolve("Bad.java"), new byte[]{(byte) 0xff});
         git("add", ".");
-        for (var scope : List.of(STAGED, WORKSPACE)) {
+        for (var scope : List.of(STAGED, WORKSPACE, FULL)) {
             var snapshot = capture(scope);
             var plan = new ReviewPlan(request(scope, true), snapshot);
             assertTrue(plan.failed());

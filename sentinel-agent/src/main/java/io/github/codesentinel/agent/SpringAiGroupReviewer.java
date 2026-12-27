@@ -21,16 +21,21 @@ import static io.github.codesentinel.agent.ToolSpec.JSON;
 /** 模型可以共享连接，Agent、对话、工具回调与重试状态严格按组创建。 */
 public final class SpringAiGroupReviewer implements GroupReviewer {
     public static final String PROMPT_VERSION = "v15"; // 报告和评测记录使用的内容版本，独立于资源目录名。
+    public static final String FULL_PROMPT_VERSION = "v16-full";
     private final ChatModel model;
 
     public SpringAiGroupReviewer(ChatModel model) { this.model = Objects.requireNonNull(model); }
 
     @Override
     public void review(ReviewSession session) throws Exception {
+        if (session.fullScan()) {
+            reviewFull(session);
+            return;
+        }
         var evidence = session.analysis().evidence().stream().filter(CodeEvidence::changed)
                 .filter(e -> session.group().targets().contains(e.path()))
                 .sorted(Comparator.comparingInt(SpringAiGroupReviewer::priority)).limit(32).toList();
-        var loop = new Loop(session, model, evidence);
+        var loop = new Loop(session, model, evidence, null, true);
         var group = session.group();
         String system = template("review") + "\n" + template("verify") + "\n"
                 + template(loop.addition.isPresent() ? "direct" : "tools");
@@ -38,9 +43,6 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
             system += "\n" + template("plan");
             session.trace("plan", "组内规划");
         }
-        var agent = ReactAgent.builder().name("sentinel").model(loop).systemPrompt(system)
-                .tools(loop.specs.stream().map(loop::callback).toList())
-                .parallelToolExecution(false).wrapSyncToolsAsAsync(false).enableLogging(false).build();
         var input = new LinkedHashMap<String, Object>();
         input.put("snapshotId", session.snapshot().id());
         input.put("targets", new TreeSet<>(group.targets()));
@@ -60,17 +62,48 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
             case METHOD, FIELD, TYPE, ANNOTATION, CALL, CHANGE -> false;
             default -> true;
         }).toList());
-        agent.call(new UserMessage(JSON.writeValueAsString(input)));
+        run(loop, system, JSON.writeValueAsString(input));
     }
 
-    private static int priority(CodeEvidence e) {
+    private void reviewFull(ReviewSession session) throws Exception {
+        List<FullReviewPart> parts;
+        try {
+            parts = FullReviewPart.split(session);
+        } catch (IllegalArgumentException invalid) {
+            session.fail("全量目标行范围不完整或单行超过分片上限");
+            return;
+        }
+        String system = template("full");
+        for (int i = 0; i < parts.size(); i++) {
+            if (parts.size() - i > session.remainingRequests()) {
+                session.fail("剩余轮数不足以覆盖全部源码分片");
+                return;
+            }
+            var part = parts.get(i);
+            var hints = part.hints(session);
+            var loop = new Loop(session, model, hints, part, i == parts.size() - 1);
+            session.trace("preload", "全量分片 " + (i + 1) + "/" + parts.size() + "，目标 " + part.targets().size());
+            run(loop, system, part.input(session, hints));
+            if (!loop.completed) return;
+        }
+    }
+
+    private static void run(Loop loop, String system, String input) throws Exception {
+        var agent = ReactAgent.builder().name("sentinel").model(loop).systemPrompt(system)
+                .tools(loop.specs.stream().map(loop::callback).toList())
+                .parallelToolExecution(false).wrapSyncToolsAsAsync(false).enableLogging(false).build();
+        agent.call(new UserMessage(input));
+    }
+
+    static int priority(CodeEvidence e) {
         return switch (e.kind()) {
             case TX_JOINS, TX_INDEPENDENT, TX_ROLLBACK, TX_EXCLUDED, PLAIN_SUBTRACTION,
                     SQL_BINDING, SQL_BINDING_ALIGNED, SQL_BINDING_PERMUTED,
                     CHECKED_TYPE, UNCHECKED_TYPE, EMPTY_MATCH, NONEMPTY_ASSERTION,
                     PERMIT_EXCESS, PERMIT_SHORTFALL, PERMIT_BALANCED,
                     DECIMAL_MAX, IGNORED_ADD, DIFFERENCE_DOWN, ABS_ADD,
-                    TX_AFTER_COMMIT, TX_BEFORE_COMMIT, TX_EXPLICIT_ROLLBACK -> 0;
+                    TX_AFTER_COMMIT, TX_BEFORE_COMMIT, TX_EXPLICIT_ROLLBACK,
+                    TRUNCATION, IGNORED_UPDATE, TX_EXTERNAL_EFFECT -> 0;
             case CHECKED_ROLLBACK -> Objects.equals(e.symbol(), e.caller()) ? 1 : 0;
             case ROUNDING, EXACT_DIVISION, INT_PRODUCT, INTEGER_RATIO, DECIMAL_SHIFT, INT_NARROWING,
                     EXACT_SHIFT, HALF_TIE, PLAIN_SCALE, MONITOR_ACCESS, TEST_ASSERTION, TRANSACTION, DATABASE -> 1;
@@ -89,6 +122,8 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
         private final ChatModel model;
         private final SnapshotTools tools;
         private final Optional<CompactAddition> addition;
+        private final FullReviewPart part;
+        private final boolean finalPart;
         private final List<ToolSpec> specs;
         private final List<CodeEvidence> methods;
         private final EnumSet<EmptyReviewCheck> checks;
@@ -102,19 +137,25 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
         private boolean checkEmptyConclusion;
         private boolean rechecking;
         private boolean done;
+        private boolean completed;
+        private boolean serviceError;
 
-        Loop(ReviewSession session, ChatModel model, List<CodeEvidence> evidence) {
+        Loop(ReviewSession session, ChatModel model, List<CodeEvidence> evidence, FullReviewPart part, boolean finalPart) {
             this.session = session;
             this.model = model;
+            this.part = part;
+            this.finalPart = finalPart;
             this.tools = new SnapshotTools(session);
-            addition = CompactAddition.from(session);
+            addition = part == null ? CompactAddition.from(session) : Optional.empty();
             methods = addition.filter(CompactAddition::repeated).stream()
                     .flatMap(file -> session.analysis().evidence().stream().filter(e -> e.kind() == CodeEvidence.Kind.METHOD
                             && e.path().equals(file.path()) && e.side() == ReviewSnapshot.Side.NEW && e.symbol() != null))
                     .toList();
-            specs = addition.map(file -> ToolSpec.direct(file, methods.stream().map(CodeEvidence::symbol).distinct().toList()))
+            specs = part != null ? ToolSpec.FULL : addition.map(file -> ToolSpec.direct(file, methods.stream().map(CodeEvidence::symbol).distinct().toList()))
                     .orElse(ToolSpec.ALL);
             checks = EmptyReviewCheck.forEvidence(evidence);
+            if (part != null && evidence.stream().anyMatch(EmptyReviewCheck::persistence))
+                checks.add(EmptyReviewCheck.PERSISTENCE);
             checkEmptyConclusion = !checks.isEmpty();
         }
 
@@ -143,7 +184,8 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
                         var finding = session.submit(proposal);
                         rechecking = false;
                         // 无关候选撤回后，保留一次核实许可和金额条件的机会。
-                        if (!checks.contains(EmptyReviewCheck.PERMITS) && !checks.contains(EmptyReviewCheck.DECIMAL))
+                        if (!checks.contains(EmptyReviewCheck.PERMITS) && !checks.contains(EmptyReviewCheck.DECIMAL)
+                                && !checks.contains(EmptyReviewCheck.PERSISTENCE))
                             checkEmptyConclusion = false;
                         check = CandidateCheck.bind(finding, session.analysis().evidence());
                         exceptions = ExceptionCheck.bind(finding, session.analysis().evidence());
@@ -210,7 +252,7 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
                         yield "已复核";
                     }
                     case "finishReview" -> {
-                        if (addition.isEmpty() && !session.snapshot().id().equals(args.get("snapshotId").asString()))
+                        if (part == null && addition.isEmpty() && !session.snapshot().id().equals(args.get("snapshotId").asString()))
                             throw new IllegalArgumentException();
                         // 首次空结论与静态线索不一致时，再核对一次。允许确认无风险，不强制提交。
                         if (recheckEmpty()) yield "复核空结论";
@@ -219,11 +261,12 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
                     }
                     default -> tools.query(name, args);
                 };
-                if (!name.equals("resolveFinding")) session.trace(name, "成功");
+                if (!name.equals("resolveFinding") && !name.equals("finishReview")) session.trace(name, "成功");
                 return result;
             } catch (RuntimeException rejected) {
                 if (name.equals("submitFinding") || name.equals("resolveFinding") || name.equals("finishReview")) {
                     retryTool = name;
+                    if (part != null) return invalid(name, "核对本片 targets 的 file 编号和非空行号 line，不引用关联文件");
                     return invalid(name, addition.isPresent() ? "核对非空行号与方法范围，仅在同文消歧时填写完全对应的 symbol，否则省略"
                             : "核对快照、目标、变更侧与逐字引文，无法确定时省略 line 和 symbol");
                 }
@@ -241,31 +284,44 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
         }
 
         private void finish() {
-            session.finish();
+            if (finalPart) session.finish();
+            else session.trace("finishPart", "本片已完成");
+            completed = true;
             done = true;
         }
 
         private Proposal proposal(JsonNode args) {
             String rule = args.get("rule").asString();
             Integer line = args.has("line") ? args.get("line").asInt() : null;
-            String path = addition.map(CompactAddition::path).orElseGet(() -> args.get("path").asString());
-            var side = addition.isPresent() ? ReviewSnapshot.Side.NEW
-                    : ReviewSnapshot.Side.valueOf(args.get("side").asString().toUpperCase(Locale.ROOT));
-            String snippet = addition.map(file -> file.snippet(line, rule, session.analysis().evidence()))
-                    .orElseGet(() -> args.get("snippet").asString());
+            String path, snippet;
+            var side = ReviewSnapshot.Side.NEW;
+            String snapshotId = session.snapshot().id();
+            if (part != null) {
+                var source = part.target(args.get("file").asInt(), line);
+                path = source.path();
+                snippet = CompactAddition.snippet(path, source.lines().get(line - source.first()), line, rule, session.analysis().evidence());
+            } else if (addition.isPresent()) {
+                path = addition.get().path();
+                snippet = addition.get().snippet(line, rule, session.analysis().evidence());
+            } else {
+                path = args.get("path").asString();
+                side = ReviewSnapshot.Side.valueOf(args.get("side").asString().toUpperCase(Locale.ROOT));
+                snippet = args.get("snippet").asString();
+                snapshotId = args.get("snapshotId").asString();
+            }
             var candidate = new FindingCandidate(rule,
                     FindingCandidate.Severity.valueOf(args.get("severity").asString().toUpperCase(Locale.ROOT)),
                     args.get("title").asString(), path, side, snippet, args.get("trigger").asString(), args.get("impact").asString(),
                     args.get("advice").asString(), args.get("verify").asString());
-            return new Proposal(addition.isPresent() ? session.snapshot().id() : args.get("snapshotId").asString(),
-                    candidate, line, args.path("symbol").asString(null));
+            return new Proposal(snapshotId, candidate, line, args.path("symbol").asString(null));
         }
 
         private String invalid(String name, String diagnostic) {
             session.trace(name, "无效响应：" + diagnostic);
             correction = diagnostic + "。请按声明重新调用" + (retryTool == null ? "一个工具" : retryTool) + "。";
             if (++invalid >= 2) {
-                session.fail("模型输出无效，重试耗尽");
+                if (serviceError) session.fail("模型输出无效，重试耗尽");
+                else session.failInvalidOutput();
                 done = true;
             }
             return correction;
@@ -314,7 +370,14 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
                     if (!failure.retryable()) {
                         session.stop(failure.getMessage());
                         done = true;
-                    } else invalid("model", "服务暂时不可用或响应格式异常");
+                    } else {
+                        serviceError = true;
+                        invalid("model", "服务暂时不可用或响应格式异常");
+                        if (session.remainingRequests() == 0) {
+                            session.fail("模型服务异常，组内请求预算耗尽");
+                            done = true;
+                        }
+                    }
                     continue;
                 } finally {
                     session.endRequest(tokens, turn.getContents().length() + 4096);

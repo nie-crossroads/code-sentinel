@@ -6,7 +6,7 @@
 
 本轮审查可靠性优化以 v15 收尾。[基础回归样本](evaluation/README.md)随仓库提供。新增评测集、独立运行器、评分脚本及交接材料暂留本机，目录说明见本机 `evaluation/docs/README.md`，剩余风险见 `evaluation/docs/Q01-handoff.md`。
 
-运行时仅加载 [prompts/pro/](sentinel-agent/src/main/resources/prompts/pro/) 下的五个提示模板。报告和评测清单仍用 `promptVersion` 标记内容版本，当前为 `v15`。v1–v14 原文移至本机 `evaluation/archive/prompts/`，不随产品发布。首次切换目录后请执行下方的干净构建，清除旧版资源。
+全量工作区审查现可用 `review --full`。运行时仅加载 [prompts/pro/](sentinel-agent/src/main/resources/prompts/pro/) 下的六个提示模板。报告中的 `promptVersion` 分别为增量 `v15` 和全量 `v16-full`，Java 证据规则为 `v14`。上面的 Q01 成绩仅适用于当时的增量评测。v1–v14 提示原文移至本机 `evaluation/archive/prompts/`，不随产品发布。
 
 Windows 11 x64 用户可直接按[安装与排障指南](packaging/README.md)使用便携包。源码构建通过后，在项目根目录用 PowerShell 7 执行 `& .\packaging\New-Distribution.ps1`，在 `packaging/target/` 获取 ZIP 和 SHA-256 校验文件。发行包只包含启动器、可执行 JAR、安装说明、协议、许可证和校验清单。
 
@@ -57,6 +57,22 @@ $cli = (Resolve-Path .\codesentinel.cmd).Path
 - 修改范围用 `-旧起点,行数 +新起点,行数` 表示。删除保留旧路径和旧行号。生成物、敏感路径、已知二进制扩展名和非 Java 文件在读取正文前排除。清单不含源码。
 - 预览成功返回 0。没有变更或全部排除时显示 `empty / none`，返回 0。索引冲突、采集持续不稳定或文件处理失败返回 2。非空范围的模型审查缺少授权或配置时会给出提示并返回 2。
 - 工作区以采集前后的文件属性、HEAD 和索引核对一致性，最多尝试 3 次，无法提供跨文件事务保证。源文件限 UTF-8、单个 1 MiB，快照正文合计限 32 MiB，单项变更两侧合计限 20,000 行。超限的目标标为失败。
+
+## 全量审查工作区
+
+在被审 Git 仓库中运行。全量模式直接冻结磁盘上的 Java 文件，包含已跟踪且没有修改的文件和未被忽略的未跟踪文件。无需在被审仓库中创建提交或改动索引。已删除、稀疏检出中未展开的文件和非 Java 文件不计入全量目标，内置排除规则继续生效。
+
+```powershell
+& $cli review --full --preview
+& $cli review --full --evidence --format json
+# 仅在已批准将纳入的 Java 源码全文和上下文发往配置端点后运行
+& $cli review --full --allow-cloud
+```
+
+- `--full` 与 `--staged`、`--base`、`--commit` 互斥。报告以空树为基准，包含存量问题。正式审查默认写入本地报告，使用 `--format console` 可只看终端输出。
+- 每组最多 4 个目标。先按关联和实际源码长度分组，同目录无关联的小文件可以合批。每片直接给出带原行号的源码和有限的关联证据。长文件逐片处理，全部分片明确结束才计入已审。单行超过分片上限或剩余轮数不足会标为失败。
+- 额外核对地址截断、更新影响行数被忽略、事务提交前删除外部文件。静态线索用于检查合法路径与已有保护，不能直接算作缺陷。解析范围限 Java，Mapper XML 和运行时配置不在全量审查中。
+- 单组耗尽轮数不会中止其他组。全量多文件组耗尽轮数或工具协议纠错次数时，在队尾按单文件补审一次。每个子组受同样的轮数和时间限制，与原组共享整轮 Token 预算。服务错误不会触发拆分。总预算耗尽、取消、不可重试的供应商故障或超时仍有在途调用时停止新请求。默认 200,000 Token 是停调阈值，大型项目可能提前停止。
 
 ## 查看 Java 证据
 

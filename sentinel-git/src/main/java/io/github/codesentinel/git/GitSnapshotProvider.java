@@ -14,10 +14,11 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 
+import static io.github.codesentinel.core.model.ReviewRequest.Scope.FULL;
 import static io.github.codesentinel.core.model.ReviewRequest.Scope.STAGED;
 import static io.github.codesentinel.core.model.ReviewRequest.Scope.WORKSPACE;
 
-/** 两种模式共享基线与一致性检查。暂存模式从不枚举或打开工作区文件。 */
+/** 本地模式共享一致性检查。暂存模式从不枚举或打开工作区文件。 */
 public final class GitSnapshotProvider implements SnapshotProvider {
     private static final int ATTEMPTS = 3;
     private final Path directory;
@@ -46,16 +47,18 @@ public final class GitSnapshotProvider implements SnapshotProvider {
     }
 
     public Local captureLocal(ReviewRequest request, boolean readSettings) throws IOException {
-        if (request.scope() != STAGED && request.scope() != WORKSPACE) {
-            throw new IllegalArgumentException("仅支持暂存区和工作区快照");
+        boolean full = request.scope() == FULL;
+        if (request.scope() != STAGED && request.scope() != WORKSPACE && !full) {
+            throw new IllegalArgumentException("仅支持暂存区、工作区变更和全量工作区快照");
         }
         GitProcess git = GitProcess.open(directory);
-        boolean workspace = request.scope() == WORKSPACE;
+        boolean workspace = request.scope() != STAGED;
         try {
             for (int i = 0; i < ATTEMPTS; i++) {
                 var inventory = GitInventory.scan(git, workspace);
-                var base = inventory.baseline(git);
-                var stamps = workspace ? WorkspaceFiles.inspect(git.root(), inventory)
+                // 全量只使用磁盘最终版本，避免读取旧侧或让历史正文占用快照预算。
+                var base = full ? Map.<String, GitInventory.Entry>of() : inventory.baseline(git);
+                var stamps = workspace ? WorkspaceFiles.inspect(git.root(), inventory, full)
                         : Map.<String, WorkspaceFiles.Stamp>of();
                 var budget = new FrozenFile.Budget();
                 var ids = new LinkedHashSet<String>();
@@ -65,12 +68,13 @@ public final class GitSnapshotProvider implements SnapshotProvider {
                 var oldFiles = objects(base, blobs);
                 var newFiles = workspace ? workspace(git.root(), inventory, stamps, budget)
                         : objects(inventory.index(), blobs);
+                if (full) newFiles.keySet().removeIf(path -> !WorkspaceFiles.javaSource(path));
                 String config = readSettings ? settings(git, inventory, workspace, stamps) : null;
                 beforeCheck.run();
-                if (workspace && !stamps.equals(WorkspaceFiles.inspect(git.root(), inventory))) continue;
+                if (workspace && !stamps.equals(WorkspaceFiles.inspect(git.root(), inventory, full))) continue;
                 if (!inventory.equals(GitInventory.scan(git, workspace))) continue;
                 return new Local(git.root(), inventory.branch(),
-                        SnapshotFileReader.freeze(inventory.head(), workspace, oldFiles, newFiles), config);
+                        SnapshotFileReader.freeze(full ? GitInventory.EMPTY : inventory.head(), workspace, oldFiles, newFiles), config);
             }
         } catch (IllegalArgumentException e) {
             throw new IOException("快照包含无效路径或无法识别的 Git 元数据", e);

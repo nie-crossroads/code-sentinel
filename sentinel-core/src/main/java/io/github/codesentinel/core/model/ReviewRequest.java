@@ -6,7 +6,7 @@ import java.util.Set;
 
 public record ReviewRequest(Scope scope, String base, String head, boolean preview, boolean open,
                             Set<Format> formats, Set<String> rules, Budget budget) {
-    public enum Scope { WORKSPACE, STAGED, BASE, COMMIT }
+    public enum Scope { WORKSPACE, STAGED, BASE, COMMIT, FULL }
     public enum Format { CONSOLE, HTML, JSON, MARKDOWN }
 
     public record Budget(int concurrency, Duration timeoutPerGroup, int maxRounds, long maxTokens) {

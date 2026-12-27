@@ -23,7 +23,7 @@ import io.github.codesentinel.core.model.ReviewSnapshot.Side;
 
 /** 一轮分析只接受内存快照。新旧侧分别建索引，避免已删除的类型参与新侧解析。 */
 public final class JavaCodeAnalyzer implements CodeAnalyzer {
-    public static final String RULES_VERSION = "v13";
+    public static final String RULES_VERSION = "v14";
     private static final int MAX_FILE_CHARS = 256 * 1024;
     private static final int MAX_SIDE_CHARS = 4 * 1024 * 1024;
     private static final int MAX_FILES = 1024;

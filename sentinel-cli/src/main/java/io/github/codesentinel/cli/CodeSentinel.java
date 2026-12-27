@@ -44,7 +44,7 @@ public final class CodeSentinel implements Runnable {
                     var command = error.getCommandLine();
                     String message = switch (error) {
                         case CommandLine.MutuallyExclusiveArgsException conflict ->
-                                "--staged、--base、--commit 互斥，请只选择一种范围";
+                                "--staged、--full、--base、--commit 互斥，请只选择一种范围";
                         case CommandLine.MissingParameterException missing when !missing.getMissing().isEmpty()
                                 && missing.getMissing().getFirst() instanceof OptionSpec option ->
                                 option.longestName() + " 缺少参数值";
@@ -52,7 +52,7 @@ public final class CodeSentinel implements Runnable {
                                 when duplicate.getOverwritten() instanceof OptionSpec option ->
                                 option.longestName() + " 只能指定一次";
                         case CommandLine.MaxValuesExceededException duplicate ->
-                                "--staged、--base、--commit 只能指定一次";
+                                "--staged、--full、--base、--commit 只能指定一次";
                         case CommandLine.UnmatchedArgumentException unknown when args.length > 0
                                 && Set.of("scan", "init").contains(args[0]) ->
                                 args[0] + " 命令尚未实现";

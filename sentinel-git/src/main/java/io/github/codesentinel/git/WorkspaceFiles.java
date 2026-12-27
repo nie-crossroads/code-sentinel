@@ -9,6 +9,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -23,11 +24,16 @@ final class WorkspaceFiles {
         }
     }
 
-    static Map<String, Stamp> inspect(Path root, GitInventory inventory) {
+    static boolean javaSource(String path) {
+        return path.toLowerCase(Locale.ROOT).endsWith(".java");
+    }
+
+    static Map<String, Stamp> inspect(Path root, GitInventory inventory, boolean full) {
         var paths = new TreeSet<>(inventory.index().keySet());
         paths.addAll(inventory.untracked());
         var files = new TreeMap<String, Stamp>();
         for (String path : paths) {
+            if (full && !javaSource(path) && !path.equals("codesentinel.yml")) continue;
             Checks.path(path);
             var entry = inventory.index().get(path);
             if (entry != null && entry.skipWorktree()) continue;

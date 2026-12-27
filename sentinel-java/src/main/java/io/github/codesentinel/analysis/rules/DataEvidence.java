@@ -2,6 +2,7 @@ package io.github.codesentinel.analysis.rules;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import io.github.codesentinel.analysis.parser.SourceUnit;
@@ -16,6 +17,7 @@ import static io.github.codesentinel.core.model.CodeEvidence.*;
 public final class DataEvidence {
     private static final String DECIMAL = "java.math.BigDecimal";
     private static final Set<String> SQL = Set.of("Select", "Insert", "Update", "Delete", "Query");
+    private static final String MYBATIS = "org.apache.ibatis.annotations";
 
     private DataEvidence() {}
 
@@ -23,6 +25,11 @@ public final class DataEvidence {
                                Decl target, List<CodeEvidence> output) {
         if ("java.math.BigDecimal.valueOf(double)".equals(symbol)) {
             conversion(file, call, caller, symbol, false, output);
+        }
+        if (call.getParentNode().orElse(null) instanceof ExpressionStmt
+                && symbol != null && returnsUpdateCount(call, symbol, target)) {
+            output.add(file.evidence(call, Kind.IGNORED_UPDATE, symbol, caller, Reason.NONE,
+                    "更新调用的返回值未使用。核对影响行数为 0 时是否仍报告成功、继续写关联数据，以及幂等约定"));
         }
         boolean loop = insideLoop(call);
         boolean sql = symbol != null && (symbol.startsWith("java.sql.") && call.getNameAsString().startsWith("execute")
@@ -43,16 +50,38 @@ public final class DataEvidence {
         output.add(file.evidence(call, Kind.DATABASE, symbol, caller, reason, detail));
     }
 
+    private static boolean returnsUpdateCount(MethodCallExpr call, String symbol, Decl target) {
+        if (symbol.startsWith("java.sql.") && call.getNameAsString().equals("executeUpdate")) return true;
+        if (target == null || !(target.node() instanceof MethodDeclaration method)
+                || method.getBody().isPresent() || !method.getType().isPrimitiveType()
+                || !Set.of("int", "long").contains(method.getTypeAsString())) return false;
+        if (method.getAnnotations().stream().anyMatch(a -> matches(a, MYBATIS, "Update"))) return true;
+        // 无 SQL 正文时仅采集明确的 Mapper 更新接口，保留对零行语义的核对。
+        return call.getNameAsString().startsWith("update")
+                && method.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner
+                && owner.getAnnotations().stream().anyMatch(a -> matches(a, MYBATIS, "Mapper"))
+                && !sqlAnnotation(method);
+    }
+
+    private static boolean matches(AnnotationExpr annotation, String prefix, String simple) {
+        String qualified = prefix + "." + simple;
+        if (qualified.equals(annotation.getNameAsString())) return true;
+        if (!simple.equals(annotation.getNameAsString())) return false;
+        var unit = annotation.findCompilationUnit().orElseThrow();
+        if (unit.findFirst(TypeDeclaration.class, t -> t.getNameAsString().equals(simple)).isPresent()) return false;
+        var imported = unit.getImports().stream().filter(i -> !i.isAsterisk()
+                && i.getName().getIdentifier().equals(simple)).findFirst();
+        if (imported.isPresent()) return imported.get().getNameAsString().equals(qualified);
+        return unit.getImports().stream().anyMatch(i -> !i.isStatic() && i.isAsterisk()
+                && i.getNameAsString().equals(prefix));
+    }
+
     private static boolean sqlAnnotation(MethodDeclaration method) {
         return method.getAnnotations().stream().anyMatch(annotation -> {
             String simple = annotation.getName().getIdentifier();
             if (!SQL.contains(simple)) return false;
-            String prefix = simple.equals("Query") ? "org.springframework.data.jpa.repository" : "org.apache.ibatis.annotations";
-            String qualified = prefix + "." + simple;
-            if (annotation.getNameAsString().equals(qualified)) return true;
-            return annotation.getNameAsString().equals(simple) && method.findCompilationUnit().orElseThrow()
-                    .getImports().stream().anyMatch(i -> i.getNameAsString().equals(qualified)
-                            || i.isAsterisk() && i.getNameAsString().equals(prefix));
+            String prefix = simple.equals("Query") ? "org.springframework.data.jpa.repository" : MYBATIS;
+            return matches(annotation, prefix, simple);
         });
     }
 

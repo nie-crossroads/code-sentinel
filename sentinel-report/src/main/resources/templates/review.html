@@ -162,7 +162,7 @@ function summary(){
   get('flag').dataset.kind=r.recommendation;
   get('flag').textContent={hold:'建议暂缓提交',review:'建议复核',clear:'未发现问题',none:'无风险建议',incomplete:'覆盖不完整'}[r.recommendation];
   get('tag').textContent=r.example?'示例报告':'本地报告';
-  const range=(r.base==='EMPTY_TREE'?'空树':'HEAD')+' → '+(r.scope==='staged'?'暂存区':'工作区');
+  const range=r.scope==='full'?'工作区 · 全量 Java':(r.base==='EMPTY_TREE'?'空树':'HEAD')+' → '+(r.scope==='staged'?'暂存区':'工作区');
   get('info').innerHTML='<span>'+icon('box')+'<b>'+esc(r.project)+'</b></span><span class="branch">'+icon('branch')+esc(r.branch)+'</span><span>'+range+'</span>'+
     (c?'<span>'+icon('done')+'已审查 '+esc(c.reviewed)+' / '+esc(c.total)+' 个文件</span><span>跳过 '+esc(c.skipped)+'　失败 '+esc(c.failed)+'</span>':'<span>无法统计覆盖</span>')+
     '<span>耗时 '+esc(r.durationSeconds)+' 秒</span>';

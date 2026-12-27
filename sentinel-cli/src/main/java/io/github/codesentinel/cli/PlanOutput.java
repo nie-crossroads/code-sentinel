@@ -30,6 +30,7 @@ record PlanOutput(ReviewPlan plan, String configurationError) {
         if (configurationError != null) return configurationError;
         if (plan.failed()) return "有文件未能冻结或生成变更范围，请检查失败原因后重试。";
         if (plan.empty()) {
+            if (plan.request().scope() == ReviewRequest.Scope.FULL) return "工作区没有可纳入全量审查的 Java 文件。";
             if (!plan.snapshot().changes().isEmpty()) return "全部变更已被内置规则排除。";
             return staged() ? "暂存区没有待审查的变更，可用 review --preview 查看工作区。"
                     : "工作区没有待审查的变更。";
@@ -42,7 +43,8 @@ record PlanOutput(ReviewPlan plan, String configurationError) {
     String console() {
         var snapshot = plan.snapshot();
         var text = new StringBuilder("码哨 CodeSentinel · 范围清单\n");
-        String base = snapshot.base().equals("EMPTY_TREE") ? "空树（首次提交）" : "HEAD " + snapshot.base();
+        boolean full = plan.request().scope() == ReviewRequest.Scope.FULL;
+        String base = full ? "空树（全量审查）" : snapshot.base().equals("EMPTY_TREE") ? "空树（首次提交）" : "HEAD " + snapshot.base();
         text.append("范围  ").append(base).append(" → ").append(staged() ? "暂存区" : "工作区")
                 .append("\n快照  ").append(snapshot.id()).append('\n')
                 .append("候选 ").append(snapshot.changes().size()).append("  纳入 ").append(plan.count(INCLUDED))
@@ -54,7 +56,7 @@ record PlanOutput(ReviewPlan plan, String configurationError) {
                 case FAILED -> "[失败] ";
             });
             text.append(switch (file.kind()) {
-                case ADDED -> "新增 ";
+                case ADDED -> full ? "源码 " : "新增 ";
                 case MODIFIED -> "修改 ";
                 case DELETED -> "删除 ";
                 case RENAMED -> "重命名 " + display(file.oldPath()) + " → ";

@@ -1,7 +1,10 @@
-# Java / Spring 证据规则 v13
+# Java / Spring 证据规则 v14
 
 | 编号 | 提取范围 | 限制 |
 | --- | --- | --- |
+| TRUNCATION | 地址类变量或写入地址字段的 String.substring 前缀截取，支持一层简单方法的参数代入 | 地址名仅用于筛选。需核对实际输入上限、后续持久化与使用场景，展示摘要不等于地址损坏 |
+| IGNORED_UPDATE | JDBC executeUpdate、MyBatis @Update 或 @Mapper 中整型 update 方法独立作为语句调用 | 没有 SQL 正文时只按声明筛选，需核对零行是否允许、后续返回值和幂等语义 |
+| TX_EXTERNAL_EFFECT | Spring 事务入口直接或经一层同步方法调用 JDK 文件删除或存储删除接口 | 对象存储按已解析的接口和操作名称筛选。注解和静态调用不能证明实际删除、回滚或补偿行为，回调及异步路径不展开 |
 | DECIMAL_MAX、IGNORED_ADD、DIFFERENCE_DOWN、ABS_ADD | BigDecimal 取大、丢弃加法返回值、差额向零取整、加上绝对值 | 运算对照核验大小关系、相等、零和正负方向。须另查业务是否要求封顶或向下取整、负值是否可达。仅对明确确认的同根因问题补正说明 |
 | IGNORED_ADD 的零值边界 | 精确加法的标度取两项标度的较大者 | 加零不改变数值。若合同规定两项采用相同标度，加零也不改变标度 |
 | TX_AFTER_COMMIT、TX_BEFORE_COMMIT | Spring 事务事件监听器的回调阶段 | 以在活动事务中发布并由 Spring 处理为前提。提交成功后和提交前的阶段不同。不能据此推断事务外行为或其他监听器的副作用 |

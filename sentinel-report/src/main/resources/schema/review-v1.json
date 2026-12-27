@@ -47,7 +47,8 @@
     "scope": {
       "enum": [
         "staged",
-        "workspace"
+        "workspace",
+        "full"
       ]
     },
     "base": {

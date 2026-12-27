@@ -44,6 +44,9 @@ final class ReviewCommand implements Callable<Integer> {
         @Option(names = "--staged", description = "仅审查暂存区")
         boolean staged;
 
+        @Option(names = "--full", description = "审查 Git 工作区全部 Java 文件，包含未改动的文件，按空树比较")
+        boolean full;
+
         @Option(names = "--base", paramLabel = "<ref>", description = "与基准分支的共同祖先比较（P1）")
         String base;
 
@@ -70,7 +73,7 @@ final class ReviewCommand implements Callable<Integer> {
     @Option(names = "--open", description = "生成 HTML 后打开报告")
     private boolean open;
 
-    @Option(names = "--allow-cloud", description = "授权将本轮目标、相关路径、符号及源码片段发送到本机配置的模型")
+    @Option(names = "--allow-cloud", description = "授权向本机配置的模型发送目标源码、相关路径和上下文，全量模式包含完整 Java 源码")
     private boolean allowCloud;
 
     @Option(names = "--concurrency", description = "并发组数，默认 4")
@@ -156,14 +159,15 @@ final class ReviewCommand implements Callable<Integer> {
                 var report = new ReviewReport(UUID.randomUUID().toString(), request, null, reason, List.of(), List.of(), 0L);
                 var run = new ReviewRun(report, new ReviewRun.Usage(0,0,0,0,0,0,0,null), List.of());
                 command.getOut().println(new JsonWriter().render(ReportDocument.from(run, null,
-                        metadata("未知", "未知", "offline", "offline", start), ReviewReport.FailOn.NONE)));
+                        metadata(request, "未知", "未知", "offline", "offline", start), ReviewReport.FailOn.NONE)));
             }
             return 2;
         }
     }
 
-    private ReportDocument.Metadata metadata(String project, String branch, String provider, String model, long start) {
-        return new ReportDocument.Metadata(project, branch, provider, model, SpringAiGroupReviewer.PROMPT_VERSION,
+    private ReportDocument.Metadata metadata(ReviewRequest request, String project, String branch, String provider, String model, long start) {
+        String version = request.scope() == Scope.FULL ? SpringAiGroupReviewer.FULL_PROMPT_VERSION : SpringAiGroupReviewer.PROMPT_VERSION;
+        return new ReportDocument.Metadata(project, branch, provider, model, version,
                 JavaCodeAnalyzer.RULES_VERSION, "JavaParser 3.28.2", reviewer != null, Instant.now(), (System.nanoTime() - start) / 1_000_000);
     }
 
@@ -201,11 +205,11 @@ final class ReviewCommand implements Callable<Integer> {
             } catch (IllegalArgumentException invalid) {
                 return unavailable(plan, json, "请检查模型的 HTTPS 基础地址、模型名和密钥配置。");
             }
-            err.printf("正在审查 %s，向 %s 的 %s 发送目标和相关上下文的路径、符号及源码片段。%n",
-                    PlanOutput.lower(plan.request().scope()), provider, model);
+            err.printf("正在审查 %s，向 %s 的 %s 发送%s。%n", PlanOutput.lower(plan.request().scope()), provider, model,
+                    plan.request().scope() == Scope.FULL ? "全部纳入的 Java 源码和相关上下文" : "目标和相关上下文的路径、符号及源码片段");
         }
         var run = new ReviewEngine(new JavaCodeAnalyzer(), selected).review(plan);
-        var document = ReportDocument.from(run, plan.snapshot(), metadata(java.util.Objects.toString(local.root().getFileName(), "/"),
+        var document = ReportDocument.from(run, plan.snapshot(), metadata(plan.request(), java.util.Objects.toString(local.root().getFileName(), "/"),
                 local.branch(), provider, model, start), threshold);
         if (json) out.println(new JsonWriter().render(document));
         if (formats.contains(Format.CONSOLE)) out.print(new ConsoleWriter().render(document));
@@ -265,6 +269,8 @@ final class ReviewCommand implements Callable<Integer> {
             target = range.commit;
         } else if (range != null && range.staged) {
             scope = Scope.STAGED;
+        } else if (range != null && range.full) {
+            scope = Scope.FULL;
         }
         if (failOn != null) ReportOptions.threshold(failOn);
         var formats = ReportOptions.formats(format == null ? "console,html,json" : format);

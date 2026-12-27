@@ -54,7 +54,11 @@ record CompactAddition(String path, List<String> lines, Map<String, String> rela
     String snippet(int line, String rule, List<CodeEvidence> evidence) {
         if (line < 1 || line > lines.size() || lines.get(line - 1).isBlank())
             throw new IllegalArgumentException("无效行引用");
-        var original = lines.get(line - 1).strip();
+        return snippet(path, lines.get(line - 1), line, rule, evidence);
+    }
+
+    static String snippet(String path, String raw, int line, String rule, List<CodeEvidence> evidence) {
+        var original = raw.strip();
         if (rule.equals("CS-JAVA-001")) {
             // 沿用金额规则的 AST 引文及指纹，不把同一行的多个表达式猜成一个。
             var amounts = evidence.stream().filter(e -> e.kind() == CodeEvidence.Kind.AMOUNT

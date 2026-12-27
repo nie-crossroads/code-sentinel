@@ -19,7 +19,7 @@ try {
     foreach ($item in 'schema/review-v1.json','templates/review.html','io/github/codesentinel/report/ReportStore.class') {
         if (!$archive.GetEntry($item)) { throw "构建缺少 $item" }
     }
-    $expected = 'direct','plan','review','tools','verify' | ForEach-Object { "prompts/pro/$_.md" }
+    $expected = 'direct','full','plan','review','tools','verify' | ForEach-Object { "prompts/pro/$_.md" }
     $templates = @($archive.Entries | Where-Object { $_.Name -and $_.FullName.StartsWith('prompts/') })
     if ($templates.Count -ne $expected.Count -or ($templates | Where-Object Length -eq 0) -or
             (Compare-Object -ReferenceObject $expected -DifferenceObject $templates.FullName -CaseSensitive)) {

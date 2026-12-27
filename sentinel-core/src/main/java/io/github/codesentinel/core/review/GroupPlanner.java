@@ -3,6 +3,8 @@ package io.github.codesentinel.core.review;
 import io.github.codesentinel.core.model.CodeAnalysis;
 import io.github.codesentinel.core.model.ReviewGroup;
 import io.github.codesentinel.core.model.ReviewPlan;
+import io.github.codesentinel.core.model.ReviewRequest;
+import io.github.codesentinel.core.model.ReviewSnapshot;
 import io.github.codesentinel.core.model.ReviewSnapshot.Change;
 
 import java.util.*;
@@ -32,7 +34,19 @@ public final class GroupPlanner {
             if (change.oldPath() != null) aliases.put(change.oldPath(), change.path());
         }
         var sizes = new HashMap<String, Integer>();
-        analysis.evidence().forEach(e -> sizes.merge(aliases.getOrDefault(e.path(), e.path()), e.snippet().length(), Integer::sum));
+        boolean full = plan.request().scope() == ReviewRequest.Scope.FULL;
+        int targetLimit = full ? Math.min(maxTargets, 4) : maxTargets;
+        int charLimit = full ? Math.min(maxCharacters, 16 * 1024) : maxCharacters;
+        if (full) {
+            // 全量按实际源码计重。同一个方法的声明、注解、调用证据可能反复引用相同原文。
+            for (String path : targets) {
+                sizes.put(path, FileSelector.exclusion(path) != null ? charLimit
+                        : plan.snapshot().reader().readFile(path, ReviewSnapshot.Side.NEW)
+                        .map(String::length).orElse(charLimit));
+            }
+        } else {
+            analysis.evidence().forEach(e -> sizes.merge(aliases.getOrDefault(e.path(), e.path()), e.snippet().length(), Integer::sum));
+        }
         var owner = new HashMap<String, Set<String>>();
         for (String target : targets) owner.put(target, new TreeSet<>(Set.of(target)));
         var neighbors = new HashMap<String, Set<String>>();
@@ -46,10 +60,26 @@ public final class GroupPlanner {
             neighbors.computeIfAbsent(b, k -> new TreeSet<>()).add(a);
             var left = owner.get(a);
             var right = owner.get(b);
-            if (left == null || right == null || left == right || left.size() + right.size() > maxTargets) continue;
-            if (weight(left, sizes) + weight(right, sizes) > maxCharacters) continue;
+            if (left == null || right == null || left == right || left.size() + right.size() > targetLimit) continue;
+            if (weight(left, sizes) + weight(right, sizes) > charLimit) continue;
             left.addAll(right);
             right.forEach(path -> owner.put(path, left));
+        }
+        if (full) {
+            // 同目录、无关联的小文件共享一次请求。绝不因此合并不同组的只读上下文。
+            var batches = new HashMap<String, Set<String>>();
+            for (String path : targets) {
+                if (neighbors.containsKey(path) || sizes.get(path) > 2048 || analysis.failures().containsKey(path)) continue;
+                String directory = path.substring(0, path.lastIndexOf('/') + 1);
+                var batch = batches.get(directory);
+                if (batch == null || batch.size() >= targetLimit
+                        || weight(batch, sizes) + sizes.get(path) > Math.min(charLimit, 6144)) {
+                    batches.put(directory, owner.get(path));
+                } else {
+                    batch.add(path);
+                    owner.put(path, batch);
+                }
+            }
         }
         var groups = new ArrayList<ReviewGroup>();
         var seen = new HashSet<String>();

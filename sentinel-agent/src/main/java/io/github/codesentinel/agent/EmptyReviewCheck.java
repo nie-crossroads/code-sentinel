@@ -8,6 +8,9 @@ import java.util.List;
 
 /** 将本轮提供的静态证据映射到一次可选的空结论复核，不增加会话预算。 */
 enum EmptyReviewCheck {
+    PERSISTENCE("持久化与外部副作用",
+            "按本片线索核对合法地址被截断后是否还会实际使用，更新命中零行是否错误地返回成功，"
+                    + "或事务回滚时旧文件是否已经被删除。注意展示摘要、幂等操作、提交后清理与补偿。"),
     PERMITS("信号量获取与释放条件",
             "核对 PERMIT_EXCESS 或 PERMIT_SHORTFALL。使用合法非空输入，设已有任务仍在执行，"
                     + "分别核算另一次获取成功、失败或中断时 finally 的许可增减。核实是否突破容量或遗失许可，不重提已撤回的无关候选。"),
@@ -50,5 +53,12 @@ enum EmptyReviewCheck {
             }
         }
         return checks;
+    }
+
+    static boolean persistence(CodeEvidence e) {
+        return e.changed() && e.side() == ReviewSnapshot.Side.NEW && switch (e.kind()) {
+            case TRUNCATION, IGNORED_UPDATE, TX_EXTERNAL_EFFECT -> true;
+            default -> false;
+        };
     }
 }

@@ -41,6 +41,9 @@ class CliIT {
             S01 | --help                           | 0 | review
             S01 | --version                        | 0 | CodeSentinel
             S01 | review --help                    | 0 | --staged
+            S01 | review --help                    | 0 | --full
+            S02 | review --full --staged           | 2 | 互斥
+            S02 | review --full --commit abc       | 2 | 互斥
             S02 | review --staged --base main      | 2 | 互斥
             S02 | review --commit abc123 --staged  | 2 | 互斥
             S02 | review --base main --commit abc  | 2 | 互斥
@@ -104,7 +107,7 @@ class CliIT {
         try (var jar = new JarFile(System.getProperty("cli.jar"))) {
             var templates = jar.stream().filter(entry -> !entry.isDirectory())
                     .filter(entry -> entry.getName().startsWith("prompts/")).toList();
-            assertEquals(List.of("prompts/pro/direct.md", "prompts/pro/plan.md", "prompts/pro/review.md",
+            assertEquals(List.of("prompts/pro/direct.md", "prompts/pro/full.md", "prompts/pro/plan.md", "prompts/pro/review.md",
                             "prompts/pro/tools.md", "prompts/pro/verify.md"),
                     templates.stream().map(entry -> entry.getName()).sorted().toList());
             for (var template : templates) assertTrue(template.getSize() > 0, template.getName());
@@ -172,6 +175,12 @@ class CliIT {
         var preview = json(repo, 0, "--staged", "--preview");
         var review = json(repo, 2, "--staged");
         var workspace = json(repo, 0, "--preview");
+        var full = json(repo, 0, "--full", "--preview");
+        assertEquals("full", full.get("scope").asString());
+        assertEquals(2, full.at("/summary/included").asInt());
+        assertFalse(full.toString().contains("WORKTREE_ONLY"));
+        assertEquals(full.get("files"), json(repo, 2, "--full").get("files"));
+        assertEquals("full", json(repo, 0, "--full", "--evidence").get("scope").asString());
         assertEquals("EMPTY_TREE", preview.get("base").asString());
         assertEquals("preview", preview.get("status").asString());
         assertEquals("failed", review.get("status").asString());

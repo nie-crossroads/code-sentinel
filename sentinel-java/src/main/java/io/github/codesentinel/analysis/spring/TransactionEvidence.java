@@ -77,7 +77,7 @@ public final class TransactionEvidence {
                 route + "。" + entry + "。被调声明 " + tx.get()));
     }
 
-    private static Optional<AnnotationExpr> transaction(MethodDeclaration method) {
+    static Optional<AnnotationExpr> transaction(MethodDeclaration method) {
         var direct = annotation(method);
         if (direct.isPresent()) return direct;
         return method.findAncestor(TypeDeclaration.class, type -> true).flatMap(TransactionEvidence::annotation);

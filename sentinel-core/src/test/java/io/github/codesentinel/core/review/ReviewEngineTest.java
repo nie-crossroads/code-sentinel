@@ -21,13 +21,17 @@ class ReviewEngineTest {
     private ReviewRequest.Budget budget = new ReviewRequest.Budget(1, Duration.ofSeconds(5));
 
     private ReviewRun run(int count, GroupReviewer reviewer) {
+        return run(count, ReviewRequest.Scope.STAGED, List.of(), reviewer);
+    }
+
+    private ReviewRun run(int count, ReviewRequest.Scope scope, List<CodeAnalysis.Link> links, GroupReviewer reviewer) {
         var changes = IntStream.rangeClosed(1, count).mapToObj(i -> new Change(null, i + ".java",
                 Selection.INCLUDED, null, List.of(new Hunk(0, 0, 1, 6)))).toList();
         var snapshot = new ReviewSnapshot("snap", "base", "index", changes, (p, s) -> Optional.of(SOURCE));
-        var request = new ReviewRequest(ReviewRequest.Scope.STAGED, null, null, false, false,
+        var request = new ReviewRequest(scope, null, null, false, false,
                 Set.of(ReviewRequest.Format.JSON), Set.of("java"), budget);
         var evidence = List.of(method("first", 1), method("second", 4));
-        var engine = new ReviewEngine(s -> new CodeAnalysis(s.id(), evidence, List.of(), Map.of()), reviewer, ticker);
+        var engine = new ReviewEngine(s -> new CodeAnalysis(s.id(), evidence, links, Map.of()), reviewer, ticker);
         var result = engine.review(new ReviewPlan(request, snapshot));
         assertEquals(count, result.report().coverage().total());
         assertEquals(count, result.report().files().stream().map(FileOutcome::path).distinct().count());
@@ -149,24 +153,124 @@ class ReviewEngineTest {
     }
 
     @Test
-    void m02RoundsAndTimeoutPreventFurtherDispatch() {
-        budget = new ReviewRequest.Budget(1, Duration.ofSeconds(5), 1, 50);
+    void m02RoundsAndIdleTimeoutCloseOnlyTheAffectedGroup() {
+        budget = new ReviewRequest.Budget(1, Duration.ofSeconds(5), 1, 60);
         for (boolean expire : List.of(true, false)) {
             var run = run(5, s -> {
                 s.beginRequest();
                 s.endRequest(null, 10);
+                if (!s.group().targets().contains("1.java")) {
+                    s.finish();
+                    return;
+                }
                 s.submit(proposal("first", null));
                 s.resolve(true, "已确认");
                 if (expire) clock.addAndGet(6_000_000_000L);
                 s.beginRequest();
             });
-            assertEquals(1, run.usage().requests());
+            assertEquals(5, run.usage().requests());
+            assertEquals(5, run.usage().unknownRequests());
             assertEquals(1, run.report().findings().size());
             assertNull(run.report().tokens());
-            assertEquals(5, run.report().coverage().failed());
-            assertTrue(run.usage().stopReason().contains(expire ? "超时" : "轮数"));
+            assertEquals(new Coverage(4, 0, 1), run.report().coverage());
+            assertNull(run.usage().stopReason());
+            assertTrue(run.report().files().getFirst().reason().contains(expire ? "超时" : "轮数"));
             System.out.println("M02 " + run.usage());
         }
+    }
+
+    private static final List<CodeAnalysis.Link> CHAIN = List.of(
+            new CodeAnalysis.Link("1.java", "2.java", CodeAnalysis.Relation.CALL),
+            new CodeAnalysis.Link("2.java", "3.java", CodeAnalysis.Relation.CALL));
+
+    @Test
+    void fullScanSplitsOnceOnInvalidOutputOrRoundLimitAndLimitsEachChildToItsOwnEvidence() {
+        budget = new ReviewRequest.Budget(1, Duration.ofSeconds(5), 1, 100);
+        for (boolean invalid : List.of(true, false)) {
+            var run = run(3, ReviewRequest.Scope.FULL, CHAIN, s -> {
+                assertTrue(s.fullScan());
+                s.beginRequest();
+                s.endRequest(10, 0);
+                if (s.group().targets().contains("1.java")) {
+                    s.submit(proposal("first", null));
+                    s.resolve(true, "已核对");
+                }
+                if (s.group().targets().size() > 1) {
+                    s.submit(proposal("second", null)); // 父组未决候选不得进入报告
+                    if (invalid) s.failInvalidOutput();
+                    else s.beginRequest();
+                    return;
+                }
+                assertEquals(1, s.snapshot().changes().size());
+                if (s.group().targets().contains("3.java")) {
+                    assertEquals(Set.of("2.java"), s.group().context());
+                    assertTrue(s.snapshot().reader().readFile("2.java", Side.NEW).isPresent());
+                    assertThrows(IllegalArgumentException.class, () -> s.snapshot().reader().readFile("1.java", Side.NEW));
+                    assertTrue(s.analysis().evidence().isEmpty());
+                } else if (s.group().targets().contains("2.java")) {
+                    assertThrows(IllegalArgumentException.class, () -> s.submit(proposal("first", null)));
+                }
+                s.finish();
+            });
+            assertEquals(new Coverage(3, 0, 0), run.report().coverage());
+            assertEquals(4, run.groups().size());
+            assertTrue(run.groups().getFirst().reason().contains(invalid ? "模型输出无效" : "轮数"));
+            assertEquals(3, run.groups().stream().filter(t -> t.reason() == null).count());
+            assertEquals(run.groups().stream().skip(1).map(ReviewRun.GroupTrace::id).toList(),
+                    run.report().files().stream().map(FileOutcome::groupId).toList());
+            assertEquals(4, run.usage().requests());
+            assertEquals(40L, run.report().tokens());
+            assertEquals(1, run.report().findings().size());
+            assertEquals(2, run.report().findings().getFirst().line());
+        }
+    }
+
+    @Test
+    void singleFileRetryIsBoundedAndSharesTheGlobalBudget() {
+        budget = new ReviewRequest.Budget(1, Duration.ofSeconds(5), 3, 40);
+        var run = run(4, ReviewRequest.Scope.FULL, CHAIN, s -> {
+            s.beginRequest();
+            s.endRequest(10, 0);
+            if (s.group().targets().equals(Set.of("2.java")) || s.group().targets().contains("4.java")) s.finish();
+            else s.failInvalidOutput();
+        });
+        assertEquals(new Coverage(2, 0, 2), run.report().coverage());
+        assertEquals(5, run.groups().size());
+        assertEquals(4, run.usage().requests());
+        assertEquals(40L, run.report().tokens());
+        // 已排队的第四个文件优先于拆组重试。
+        assertEquals(run.groups().get(1).id(), run.report().files().getLast().groupId());
+        assertTrue(run.report().files().getFirst().reason().contains("模型输出无效"));
+        assertEquals("总 Token 预算耗尽", run.report().files().get(2).reason());
+        assertEquals(0, run.groups().getLast().requests());
+    }
+
+    @Test
+    void incrementalAndServiceFailuresNeverTriggerSplitRetries() {
+        for (var scope : List.of(ReviewRequest.Scope.STAGED, ReviewRequest.Scope.FULL)) {
+            var run = run(3, scope, CHAIN, s -> {
+                s.beginRequest();
+                s.endRequest(8, 0);
+                if (s.fullScan()) s.fail("供应商暂不可用");
+                else s.failInvalidOutput();
+            });
+            assertEquals(1, run.groups().size());
+            assertEquals(1, run.usage().requests());
+            assertEquals(new Coverage(0, 0, 3), run.report().coverage());
+        }
+    }
+
+    @Test
+    void unbalancedProviderRequestCannotReleaseItsSlotOrMarkTheGroupComplete() {
+        var run = run(3, s -> {
+            s.beginRequest();
+            s.finish();
+        });
+        assertEquals(new Coverage(0, 0, 3), run.report().coverage());
+        assertEquals(1, run.usage().requests());
+        assertEquals(1, run.usage().outstanding());
+        assertNull(run.report().tokens());
+        assertEquals("审查组结束时仍有在途请求", run.usage().stopReason());
     }
 
     @Test
@@ -184,6 +288,8 @@ class ReviewEngineTest {
                 s.finish();
             }));
             assertEquals(1, run.usage().outstanding());
+            assertEquals(1, run.usage().requests());
+            assertEquals("审查组超时", run.usage().stopReason());
             assertNull(run.report().tokens());
             assertEquals(2, run.report().coverage().failed());
         } finally {
