@@ -15,6 +15,7 @@ public record FindingCandidate(String rule, Severity severity, String title, Str
         Checks.path(path);
         Objects.requireNonNull(side, "变更侧");
         Checks.text(snippet, "原文片段");
+        snippet = snippet.replace("\r\n", "\n").replace('\r', '\n').stripTrailing();
         Checks.text(trigger, "触发条件");
         Checks.text(impact, "影响");
         Checks.text(advice, "建议");

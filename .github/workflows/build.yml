@@ -22,7 +22,7 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
-      - name: 构建并验收 CLI、Git 快照与 Java 证据
+      - name: 构建并验收 CLI、Git 快照、Java 证据与离线 Agent
         run: sh ./mvnw -B -ntp clean verify
       - name: 检查模块依赖
         run: sh ./mvnw -B -ntp -pl sentinel-cli -am dependency:tree

@@ -1,14 +1,9 @@
 package io.github.codesentinel.core.port;
 
-import io.github.codesentinel.core.model.CodeEvidence;
-import io.github.codesentinel.core.model.FindingCandidate;
-import io.github.codesentinel.core.model.ReviewGroup;
-import io.github.codesentinel.core.model.ReviewSnapshot;
-
-import java.util.List;
+import io.github.codesentinel.core.review.ReviewSession;
 
 @FunctionalInterface
 public interface GroupReviewer {
-    List<FindingCandidate> review(ReviewGroup group, String snapshotId, ReviewSnapshot.Reader reader,
-                                  List<CodeEvidence> evidence);
+    /** 只有显式调用 session.finish() 才表示本组完整结束。 */
+    void review(ReviewSession session) throws Exception;
 }

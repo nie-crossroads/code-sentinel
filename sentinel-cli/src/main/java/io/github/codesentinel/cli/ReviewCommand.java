@@ -2,11 +2,14 @@ package io.github.codesentinel.cli;
 
 import io.github.codesentinel.analysis.JavaCodeAnalyzer;
 import io.github.codesentinel.core.review.GroupPlanner;
+import io.github.codesentinel.core.review.ReviewEngine;
+import io.github.codesentinel.core.port.GroupReviewer;
 import io.github.codesentinel.core.model.ReviewPlan;
 import io.github.codesentinel.core.model.ReviewRequest;
 import io.github.codesentinel.git.GitSnapshotProvider;
 import io.github.codesentinel.core.model.ReviewRequest.Format;
 import io.github.codesentinel.core.model.ReviewRequest.Scope;
+import io.github.codesentinel.core.model.ReviewSnapshot.Selection;
 import picocli.CommandLine.ArgGroup;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
@@ -22,7 +25,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Callable;
 
-@Command(name = "review", description = "冻结增量范围，默认查看工作区。用 --preview 预览，模型审查尚未接入。",
+@Command(name = "review", description = "审查 Java / Spring 变更，默认工作区。云端取证须显式授权。",
         synopsisHeading = "用法  ", optionListHeading = "%n选项%n", sortOptions = false,
         versionProvider = CodeSentinel.Version.class, exitCodeOnExecutionException = 2)
 final class ReviewCommand implements Callable<Integer> {
@@ -53,11 +56,29 @@ final class ReviewCommand implements Callable<Integer> {
     private boolean evidence;
 
     @Option(names = "--format", paramLabel = "<formats>",
-            description = "预览默认输出到终端，单独指定 json 可导出清单")
+            description = "默认输出到终端，单独指定 json 可导出结果")
     private String format = "console,html,json";
 
     @Option(names = "--open", description = "生成 HTML 后打开报告")
     private boolean open;
+
+    @Option(names = "--allow-cloud", description = "授权将本轮目标、相关路径、符号及源码片段发送到环境变量指定的模型")
+    private boolean allowCloud;
+
+    @Option(names = "--concurrency", description = "并发组数，默认 4")
+    private int concurrency = 4;
+
+    @Option(names = "--timeout-seconds", description = "每组超时秒数，含重试，默认 120")
+    private int timeout = 120;
+
+    @Option(names = "--max-rounds", description = "每组模型调用上限，默认 16")
+    private int rounds = 16;
+
+    @Option(names = "--max-tokens", description = "整轮累计 Token 停止阈值，默认 200000")
+    private long tokens = 200_000;
+
+    // 离线测试由测试进程注入实现。仓库内容和命令行均不能指定自定义客户端。
+    GroupReviewer reviewer;
 
     @Override
     public Integer call() {
@@ -73,8 +94,8 @@ final class ReviewCommand implements Callable<Integer> {
             return 2;
         }
         boolean json = request.formats().equals(Set.of(Format.JSON));
-        if (!json && !request.formats().contains(Format.CONSOLE)) {
-            command.getErr().println("当前仅支持终端清单或 --format json，报告生成尚未实现。");
+        if (open || !json && !request.formats().contains(Format.CONSOLE)) {
+            command.getErr().println("当前仅支持终端或 --format json，HTML 和 --open 将在 P0.5 接入。");
             return 2;
         }
         try {
@@ -94,13 +115,14 @@ final class ReviewCommand implements Callable<Integer> {
                 }
                 return 0;
             }
+            if (!preview && !plan.empty()) return review(plan, json);
             var output = new PlanOutput(plan);
             command.getOut().print(json ? output.json() : output.console());
             if (command.getOut().checkError()) {
                 command.getErr().println("范围清单输出失败。");
                 return 2;
             }
-            if (plan.failed() || (!request.preview() && !plan.empty())) {
+            if (plan.failed()) {
                 command.getErr().println(output.message());
                 return 2;
             }
@@ -109,6 +131,49 @@ final class ReviewCommand implements Callable<Integer> {
             command.getErr().println("无法建立快照：" + e.getMessage());
             return 2;
         }
+    }
+
+    private int review(ReviewPlan plan, boolean json) {
+        var command = spec.commandLine();
+        var out = command.getOut();
+        var err = command.getErr();
+        String model = "offline";
+        String provider = "offline";
+        var selected = reviewer;
+        if (selected == null && plan.count(Selection.INCLUDED) > 0) {
+            String url = System.getenv("CODESENTINEL_BASE_URL");
+            model = System.getenv("CODESENTINEL_MODEL");
+            String key = System.getenv("CODESENTINEL_API_KEY");
+            if (!allowCloud || url == null || url.isBlank() || model == null || model.isBlank() || key == null || key.isBlank()) {
+                var output = new PlanOutput(plan);
+                out.print(json ? output.json() : output.console());
+                out.flush();
+                err.println(output.message());
+                return 2;
+            }
+            try {
+                var base = java.net.URI.create(url);
+                selected = ApplicationWiring.cloud(base, model, key, plan.request().budget().timeoutPerGroup());
+                provider = base.getHost();
+            } catch (IllegalArgumentException invalid) {
+                err.println("请检查 CODESENTINEL_BASE_URL（HTTPS 基础地址）、CODESENTINEL_MODEL 与密钥。");
+                return 2;
+            }
+            err.printf("正在审查 %s，向 %s 的 %s 发送目标和相关上下文的路径、符号及源码片段。%n",
+                    PlanOutput.lower(plan.request().scope()), provider, model);
+        }
+        var run = new ReviewEngine(new JavaCodeAnalyzer(), selected).review(plan);
+        var output = new ReviewOutput(plan, run, provider, model);
+        out.print(json ? output.json() : output.console());
+        if (out.checkError()) {
+            err.println("审查结果输出失败。");
+            return 2;
+        }
+        if (run.report().coverage().failed() > 0) {
+            err.println("审查未完成，请检查失败原因和预算后重试。");
+            return 2;
+        }
+        return 0;
     }
 
     ReviewRequest toRequest() {
@@ -139,6 +204,6 @@ final class ReviewCommand implements Callable<Integer> {
             }
         }
         return new ReviewRequest(scope, base, target, preview, open, formats, Set.of("java", "springTransaction"),
-                new ReviewRequest.Budget(4, Duration.ofSeconds(120)));
+                new ReviewRequest.Budget(concurrency, Duration.ofSeconds(timeout), rounds, tokens));
     }
 }

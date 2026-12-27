@@ -112,7 +112,8 @@ class CliIT {
         var workspace = json(repo, 0, "--preview");
         assertEquals("EMPTY_TREE", preview.get("base").asString());
         assertEquals("preview", preview.get("status").asString());
-        assertEquals("not_implemented", review.get("status").asString());
+        assertEquals("failed", review.get("status").asString());
+        assertTrue(review.get("message").asString().contains("--allow-cloud"));
         assertEquals(preview.get("snapshotId"), review.get("snapshotId"));
         assertEquals(preview.get("files"), review.get("files"));
         assertEquals(1, preview.at("/summary/included").asInt());
@@ -159,6 +160,63 @@ class CliIT {
         assertArrayEquals(index, Files.readAllBytes(repo.resolve(".git/index")));
         assertEquals(working, Files.readString(repo.resolve("Price.java")));
         assertFalse(Files.exists(repo.resolve(".codesentinel")));
+    }
+
+    @Test
+    void a01AndA06RunThePackagedAgentWithAnOfflineModel() throws Exception {
+        Path repo = Files.createDirectory(temp.resolve("agent"));
+        assertEquals(0, run(repo, List.of("git", "init", "-q", "--template=", "-b", "main")));
+        String staged = """
+                package example;
+                import java.math.BigDecimal;
+                import java.math.RoundingMode;
+                class Pair {
+                    BigDecimal fee(double amount) {
+                        return new BigDecimal(amount).setScale(2, RoundingMode.CEILING);
+                    }
+                    BigDecimal tax(double amount) {
+                        return new BigDecimal(amount).setScale(2, RoundingMode.CEILING);
+                    }
+                }
+                """;
+        Path file = repo.resolve("Pair.java");
+        Files.writeString(file, staged);
+        Files.createDirectory(repo.resolve("secrets"));
+        Files.writeString(repo.resolve("secrets/Key.java"), "class Key { int MOCK_EXCLUDED; }");
+        assertEquals(0, run(repo, List.of("git", "-c", "core.autocrlf=false", "add", "-f", "--", ".")));
+        byte[] index = Files.readAllBytes(repo.resolve(".git/index"));
+        String fixed = staged.replace("new BigDecimal(amount)", "BigDecimal.valueOf(amount)") + "// WORKTREE_ONLY";
+        Files.writeString(file, fixed);
+        var result = offline(repo, true);
+        assertEquals("complete", result.get("status").asString());
+        assertEquals(1, result.at("/coverage/reviewed").asInt());
+        assertEquals(1, result.at("/coverage/skipped").asInt());
+        assertEquals(2, result.get("findings").size());
+        assertEquals(6, result.at("/findings/0/line").asInt());
+        assertEquals(9, result.at("/findings/1/line").asInt());
+        assertEquals(2, result.at("/findings/0/sources").size());
+        assertEquals("rule", result.at("/findings/1/sources/0").asString());
+        assertEquals(4, result.at("/usage/requests").asInt());
+        var work = offline(repo, false);
+        assertEquals("clear", work.get("recommendation").asString());
+        assertEquals(0, work.get("findings").size());
+        assertNotEquals(result.get("snapshotId"), work.get("snapshotId"));
+        assertEquals(fixed, Files.readString(file));
+        assertArrayEquals(index, Files.readAllBytes(repo.resolve(".git/index")));
+        assertFalse(Files.exists(repo.resolve(".codesentinel")));
+    }
+
+    private JsonNode offline(Path repo, boolean staged) throws Exception {
+        String testClasses = Path.of(FixtureReview.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Dfixture.staged=" + staged, "-cp", testClasses + java.io.File.pathSeparator + System.getProperty("cli.jar"),
+                FixtureReview.class.getName(), "review", "--format", "json"));
+        if (staged) command.add("--staged");
+        int exit = run(repo, command);
+        String output = Files.readString(temp.resolve("stdout"));
+        assertEquals(0, exit, output);
+        assertFalse(output.contains("MOCK_EXCLUDED") || output.contains("WORKTREE_ONLY"));
+        return new JsonMapper().readTree(output);
     }
 
     @Test

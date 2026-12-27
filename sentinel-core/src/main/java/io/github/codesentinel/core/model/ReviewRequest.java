@@ -9,10 +9,16 @@ public record ReviewRequest(Scope scope, String base, String head, boolean previ
     public enum Scope { WORKSPACE, STAGED, BASE, COMMIT }
     public enum Format { CONSOLE, HTML, JSON, MARKDOWN }
 
-    public record Budget(int concurrency, Duration timeoutPerGroup) {
+    public record Budget(int concurrency, Duration timeoutPerGroup, int maxRounds, long maxTokens) {
+        public Budget(int concurrency, Duration timeoutPerGroup) {
+            this(concurrency, timeoutPerGroup, 16, 200_000);
+        }
+
         public Budget {
-            if (concurrency < 1 || !timeoutPerGroup.isPositive()) {
-                throw new IllegalArgumentException("并发数和每组超时必须为正数");
+            if (concurrency < 1 || concurrency > 32 || !timeoutPerGroup.isPositive()
+                    || timeoutPerGroup.compareTo(Duration.ofHours(1)) > 0
+                    || maxRounds < 1 || maxRounds > 64 || maxTokens < 1) {
+                throw new IllegalArgumentException("并发数 1–32，每组超时 1–3600 秒，轮数 1–64，总 Token 必须为正数");
             }
         }
     }

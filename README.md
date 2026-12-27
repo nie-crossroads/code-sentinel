@@ -2,7 +2,7 @@
 
 码哨是面向 Java / Spring 项目的只读代码审查 Agent。开发者可以在提交前检查即将提交的代码，团队可以在 PR / MR 中查看同一套审查结果。代码升级、漏洞修复和自动改写源码由其他项目承担。
 
-**当前进度**　P0.3 支持离线预览和 Java / Spring 静态证据提取。可从改动行追溯声明、调用、关联实现及测试。模型审查与正式报告尚未接入。
+**当前进度**　P0.4 支持按组取证、问题复核和去重。可离线预览或提取静态证据，显式授权后可调用云端模型。终端和 JSON 可查看本次结果。HTML、历史和发布包留到 P0.5。
 
 | 项目标识 | 约定 |
 | --- | --- |
@@ -48,7 +48,7 @@ $cli = (Resolve-Path .\codesentinel.cmd).Path
 
 - `--staged` 从索引对象读取目标及上下文。默认工作区模式取磁盘最终内容，包括 Git 未忽略的未追踪文件。两种模式均与 HEAD 比较，首次提交与空树比较。
 - 修改范围用 `-旧起点,行数 +新起点,行数` 表示。删除保留旧路径和旧行号。生成物、敏感路径、已知二进制扩展名和非 Java 文件在读取正文前排除。清单不含源码。
-- 预览成功返回 0。没有变更或全部排除时显示 `empty / none`，返回 0。索引冲突、采集持续不稳定或文件处理失败返回 2。有目标文件且未指定 `--preview` 或 `--evidence` 时，会列出选择结果，提示尚未执行模型审查并返回 2。
+- 预览成功返回 0。没有变更或全部排除时显示 `empty / none`，返回 0。索引冲突、采集持续不稳定或文件处理失败返回 2。非空范围的模型审查缺少授权或配置时会给出提示并返回 2。
 - 工作区以采集前后的文件属性、HEAD 和索引核对一致性，最多尝试 3 次，无法提供跨文件事务保证。源文件限 UTF-8、单个 1 MiB，快照正文合计限 32 MiB，单项变更两侧合计限 20,000 行。超限的目标标为失败。
 
 ## 查看 Java 证据
@@ -66,9 +66,24 @@ $cli = (Resolve-Path .\codesentinel.cmd).Path
 - 仅使用冻结的 Java 源码和 JDK 类型。缺少依赖、Lombok 生成成员或存在重载歧义时，保留 `unknown` 及原因。语法错误时最多保留 8 行文本。完全没有可用证据的文件计为失败，命令返回 2。
 - 成功提取证据返回 0，不代表审查已通过。此命令不执行被审项目、注解处理器或模型，不写入报告目录。
 
+## 按组审查
+
+先用 `--preview` 确认范围。在受信任的本机或 CI 环境中设置 `CODESENTINEL_BASE_URL`（HTTPS 基础地址，程序追加 `/chat/completions`）、`CODESENTINEL_MODEL` 和 `CODESENTINEL_API_KEY`。密钥由本机密钥存储或 CI 注入，勿写进项目文件、脚本或命令历史。
+
+**`--allow-cloud` 授权本次外发**，内容包括目标和关联上下文的路径、符号、变更、必要的源码片段与工具结果。仅在已获准使用相应端点和代码后执行。预览、静态证据和空输入都不会发起模型请求。
+
+```powershell
+& $cli review --staged --allow-cloud
+& $cli review --allow-cloud --concurrency 2 --timeout-seconds 120 --max-rounds 16 --max-tokens 200000 --format json
+```
+
+- 每组独立会话。默认并发 4 组，每组 120 秒、最多 16 次模型调用，包含复核和重试。整轮累计用量达到 200,000 Token 后停止新请求。在途请求仍可能计费，`usage` 单列停止时的在途数、后续返回的用量和未决数。供应商未给出用量时 `tokens` 为 `null`，按提示字符数加 4096 折算本次预算。
+- 候选必须来自本组目标的变更行。程序核对快照、原文、方法和行号，无法唯一定位时只标文件，`line` 为 `null`。同一问题合并来源。模型指令不能写文件或执行命令。
+- `complete` 返回 0，风险建议为 `hold`、`review` 或 `clear`。未完成返回 2，保留已核验问题，逐文件列出原因，结论为 `partial / incomplete` 或 `failed / incomplete`。JSON 中的 `snippet` 含代码，请妥善保管。此阶段不写入报告目录。
+
 ## 技术方案
 
-采用 Java 25、Maven 3.9.16 和 Picocli 构建本地 CLI。`sentinel-core` 的生产代码仅依赖 JDK。`sentinel-cli` 在测试中通过 Spring AI 的模拟模型验证一次只读工具调用和结构化响应。后续计划通过 OpenAI 兼容接口访问云端模型，由 Spring AI Alibaba 负责多轮取证。仅在用户授权后发送必要的代码片段。
+采用 Java 25、Maven 3.9.16 和 Picocli 构建本地 CLI。`sentinel-core` 的生产代码仅依赖 JDK。`sentinel-agent` 使用 Spring AI 的 ChatModel 和 Spring AI Alibaba ReactAgent，通过 OpenAI 兼容接口分组取证。自动测试使用模拟模型。
 
 后续团队服务使用 MyBatis、PostgreSQL 和 Flyway。前端使用 pnpm。详细设计、备用 PNG 和验收样例保存在本地 docs/index.md 所指向的目录中，不随仓库发布。
 
@@ -101,7 +116,7 @@ flowchart TD
 
 ## 目标仓库速览
 
-目前已有根 POM、Maven Wrapper、`sentinel-core`、`sentinel-git`、`sentinel-java`、`sentinel-cli`、回归样本、构建工作流和数据库基线。其余模块按下列规划逐步接入。
+目前已有根 POM、Maven Wrapper、`sentinel-core`、`sentinel-git`、`sentinel-java`、`sentinel-agent`、`sentinel-cli`、回归样本、构建工作流和数据库基线。其余模块按下列规划逐步接入。
 
 ```text
 code-sentinel/
@@ -134,4 +149,4 @@ code-sentinel/
 
 ## 先看一次审查
 
-以订单退款为例。开发者暂存了退款逻辑后，计划运行 `codesentinel review --staged`。码哨只读取暂存快照，检查本次变更引入的问题。假如两个请求都能在订单状态更新前给同一账户入账，报告应定位到入账语句，解释触发条件，并给出并发验证方式。
+以订单退款为例。开发者暂存了退款逻辑，核对范围并获得外发授权后，运行 `codesentinel review --staged --allow-cloud`。码哨只读取暂存快照，检查本次变更引入的问题。假如两个请求都能在订单状态更新前给同一账户入账，报告应定位到入账语句，解释触发条件，并给出并发验证方式。

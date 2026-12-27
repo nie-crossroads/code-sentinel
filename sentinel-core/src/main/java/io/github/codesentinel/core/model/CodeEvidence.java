@@ -7,7 +7,7 @@ public record CodeEvidence(String snapshotId, String path, ReviewSnapshot.Side s
                            String snippet, String symbol, Resolution resolution, Kind kind,
                            int startLine, int endLine, boolean changed, String caller, Reason reason, String detail) {
     public enum Resolution { RESOLVED, UNKNOWN }
-    public enum Kind { TYPE, METHOD, FIELD, CHANGE, ANNOTATION, CALL, IMPLEMENTATION, TRANSACTION, AMOUNT, DATABASE, TEXT }
+    public enum Kind { TYPE, METHOD, FIELD, CHANGE, ANNOTATION, CALL, IMPLEMENTATION, TRANSACTION, AMOUNT, ROUNDING, DATABASE, TEXT }
     public enum Reason { NONE, MISSING_DEPENDENCY, DYNAMIC, AMBIGUOUS, SYNTAX, LIMIT, UNRESOLVED }
 
     public CodeEvidence(String snapshotId, String path, ReviewSnapshot.Side side,

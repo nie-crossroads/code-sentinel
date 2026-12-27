@@ -102,8 +102,24 @@ public final class DataEvidence {
                     || mode.equals("java.math.RoundingMode.CEILING"))) {
                 var value = direct ? new BigDecimal(0.1d) : BigDecimal.valueOf(0.1d);
                 detail += "，示例输入 double 0.1 得到 " + value.setScale(2, RoundingMode.CEILING).toPlainString();
+                if (direct && caller != null && simpleFeeMethod(scale, node.asObjectCreationExpr())) {
+                    output.add(file.evidence(scale, Kind.ROUNDING, symbol, caller, Reason.NONE,
+                            "double 形参直接参与向上舍入，可用 0.1 复现"));
+                }
             }
         }
         output.add(file.evidence(location, Kind.AMOUNT, symbol, caller, Reason.NONE, detail));
+    }
+
+    // 只对直接返回表达式的单语句方法构造规则候选。其他场景交给组内复核。
+    private static boolean simpleFeeMethod(MethodCallExpr scale, ObjectCreationExpr creation) {
+        if (!(creation.getArgument(0) instanceof NameExpr name)
+                || !(scale.getParentNode().orElse(null) instanceof ReturnStmt statement)
+                || !(statement.getParentNode().orElse(null) instanceof BlockStmt block)
+                || block.getStatements().size() != 1
+                || !(block.getParentNode().orElse(null) instanceof MethodDeclaration method)) return false;
+        return method.getParameters().stream().anyMatch(p -> p.getType().asString().equals("double")
+                && p.getNameAsString().equals(name.getNameAsString()))
+                && scale.getArgument(1).calculateResolvedType().describe().equals("java.math.RoundingMode");
     }
 }

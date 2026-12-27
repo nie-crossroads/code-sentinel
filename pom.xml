@@ -12,6 +12,7 @@
         <module>sentinel-core</module>
         <module>sentinel-git</module>
         <module>sentinel-java</module>
+        <module>sentinel-agent</module>
         <module>sentinel-cli</module>
     </modules>
 
@@ -64,6 +65,11 @@
             <dependency>
                 <groupId>io.github.niecrossroads</groupId>
                 <artifactId>sentinel-java</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.niecrossroads</groupId>
+                <artifactId>sentinel-agent</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

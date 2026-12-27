@@ -63,6 +63,11 @@ class ReviewCommandTest {
             review --evidence --open        | --evidence
             review --staged --head abc      | --base
             review --unknown                | 无法识别
+            review --concurrency 0          | 并发数
+            review --concurrency 33         | 并发数
+            review --timeout-seconds -1     | 超时
+            review --max-rounds 0           | 轮数
+            review --max-tokens 0           | Token
             review --commit abc             | 尚未实现
             review --base main              | 尚未实现
             report list                     | 尚未实现

@@ -4,7 +4,6 @@ import io.github.codesentinel.core.model.CodeEvidence;
 import io.github.codesentinel.core.model.FindingCandidate;
 import io.github.codesentinel.core.model.ReviewGroup;
 import io.github.codesentinel.core.model.ReviewSnapshot;
-import io.github.codesentinel.core.port.GroupReviewer;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -15,11 +14,10 @@ import org.springframework.ai.converter.BeanOutputConverter;
 import java.util.List;
 
 /** 只在测试中组装，固定执行一次 readFile 和一次结构化答复。 */
-record MockGroupReviewer(ChatModel model) implements GroupReviewer {
+record MockGroupReviewer(ChatModel model) {
     record ReadFile(String path, ReviewSnapshot.Side side) {}
     record Answer(boolean finished, List<FindingCandidate> findings) {}
 
-    @Override
     public List<FindingCandidate> review(ReviewGroup group, String snapshotId, ReviewSnapshot.Reader reader,
                                          List<CodeEvidence> evidence) {
         var request = new UserMessage("快照 " + snapshotId + "，审查目标 " + group.targets());

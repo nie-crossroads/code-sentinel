@@ -19,7 +19,7 @@ record PlanOutput(ReviewPlan plan) {
     private String status() {
         if (plan.failed()) return "failed";
         if (plan.empty()) return "empty";
-        return plan.request().preview() ? "preview" : "not_implemented";
+        return plan.request().preview() ? "preview" : "failed";
     }
 
     String message() {
@@ -30,7 +30,8 @@ record PlanOutput(ReviewPlan plan) {
                     : "工作区没有待审查的变更。";
         }
         return plan.request().preview() ? "仅预览范围，未调用模型或生成报告。"
-                : "模型审查尚未实现，本次仅选择文件，未执行审查。请使用 --preview。";
+                : "未执行模型审查。请在受信任的本机环境设置 CODESENTINEL_BASE_URL、CODESENTINEL_MODEL 和 "
+                + "CODESENTINEL_API_KEY，确认允许外发后指定 --allow-cloud。离线可用 --preview 或 --evidence。";
     }
 
     String console() {
@@ -85,6 +86,16 @@ record PlanOutput(ReviewPlan plan) {
             if (plan.empty()) json.writeStringProperty("recommendation", "none");
             else if (plan.failed() || !plan.request().preview()) json.writeStringProperty("recommendation", "incomplete");
             json.writeStringProperty("message", message());
+            if (!plan.request().preview()) {
+                json.writeObjectPropertyStart("coverage");
+                json.writeNumberProperty("total", snapshot.changes().size());
+                json.writeNumberProperty("reviewed", 0);
+                json.writeNumberProperty("skipped", plan.count(SKIPPED));
+                json.writeNumberProperty("failed", plan.count(INCLUDED) + plan.count(FAILED));
+                json.writeEndObject();
+                json.writeArrayPropertyStart("findings");
+                json.writeEndArray();
+            }
             json.writeObjectPropertyStart("summary");
             json.writeNumberProperty("total", snapshot.changes().size());
             json.writeNumberProperty("included", plan.count(INCLUDED));
