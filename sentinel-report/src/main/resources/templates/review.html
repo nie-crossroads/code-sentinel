@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>码哨 · 代码审查</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172d42;--soft:#52667a;--muted:#647789;--line:#dce4eb;--paper:#fff;--bg:#f3f6f9;--teal:#006e66;--mint:#e7f5f2;--mono:Consolas,"SFMono-Regular","Liberation Mono",monospace}
+body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.6 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+button{cursor:pointer;font:inherit;color:inherit;background:transparent;border:0;padding:0}
+button:focus-visible, [tabindex]:focus-visible{outline:3px solid #087fbd;outline-offset:-3px}
+button:hover{background:#eff4f7}
+.wrap{width:min(1220px,94%);margin:auto}
+.row,.mark,.actions,.info,.crumb,.file,.tools,.flag,.nav,.location{display:flex;align-items:center}
+.row{justify-content:space-between;gap:12px}
+.icon{width:17px;height:17px;flex-shrink:0;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8}
+header{border-bottom:1px solid var(--line);background:white}
+header .row{min-height:68px}
+.mark{gap:9px}
+.logo{width:35px;height:38px}
+.mark strong{font-size:21px;letter-spacing:.04em}
+.mark span{font-size:17px;letter-spacing:-.4px;font-weight:650}
+.demo{padding:2px 9px;background:#edf1f6;color:#53687c;border-radius:5px;font-style:normal;font-size:12px}
+.actions{gap:10px}
+.action{border:1px solid #d1dce4;background:white;border-radius:7px;padding:7px 13px;display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600}
+.action.primary{background:var(--teal);color:white;border-color:var(--teal)}
+.action.primary:hover{background:#005950}
+.intro{padding:26px 0 22px}
+.title{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}
+h1{font-size:26px;letter-spacing:-.5px;line-height:1.45}
+.flag{gap:6px;background:#ffebeb;color:#af2c3b;padding:5px 10px;border-radius:6px;font-size:13px;font-weight:650}
+.info{gap:9px 20px;color:var(--soft);font-size:13px;margin-top:10px;flex-wrap:wrap}
+.info span{display:flex;align-items:center;gap:6px}
+.info b{font-weight:600;color:var(--ink)}
+.info .branch{font:14px var(--mono)}
+.scope{display:flex;align-items:center;gap:3px;font:13px var(--mono)}
+.plus{color:#087655}.minus{color:#b53345}
+.desk{display:grid;grid-template-columns:31% minmax(0,1fr);border:1px solid #d7e0e8;background:white;border-radius:13px;overflow:hidden;box-shadow:0 3px 7px #1b3a5205}
+aside{border-right:1px solid var(--line);display:flex;flex-direction:column;min-width:0}
+.filters{display:flex;gap:4px;padding:16px 15px;justify-content:space-between;border-bottom:1px solid var(--line)}
+.filters button{font-weight:600;color:var(--soft);font-size:13px;line-height:30px;border-radius:6px;flex:1;white-space:nowrap}
+.filters button[aria-pressed=true]{background:var(--ink);color:white}
+.filters b{font-variant-numeric:tabular-nums;margin-left:4px}
+.item{text-align:left;display:block;position:relative;width:100%;padding:19px 18px 19px 21px;border-bottom:1px solid #e7edf2}
+.item[aria-current=true]{background:#ebf7f5;box-shadow:inset 4px 0 0 var(--teal)}
+.item strong{display:block;font-size:15px;line-height:1.5;margin:7px 0 5px;overflow-wrap:anywhere}
+.item .where{font:13px var(--mono);color:var(--soft);display:block;overflow-wrap:anywhere}
+.item .icon{position:absolute;right:16px;top:20px;color:var(--teal)}
+.level{display:inline-flex;gap:5px;align-items:center;font-size:12px;font-weight:650;line-height:20px}
+.level:before{content:"";height:8px;width:8px;background:currentColor;border-radius:50%}
+.high{color:#bc283b}.medium{color:#9a5900}.low{color:#295cb2}
+.kind{color:var(--soft);font-size:12px;border-left:1px solid #cad7df;margin-left:10px;padding-left:10px}
+.note{padding:17px 20px;font-size:12px;color:var(--soft);margin-top:auto;line-height:1.7}
+article{padding:23px 28px 25px;min-width:0}
+.crumb{gap:7px;color:var(--soft);font-size:13px;flex-wrap:wrap}
+.rule{font:12px var(--mono);color:var(--muted);margin-left:6px}
+.nav{gap:7px;color:var(--soft);white-space:nowrap;font:13px var(--mono)}
+.nav button{border:1px solid var(--line);width:27px;height:27px;border-radius:5px;display:grid;place-items:center}
+.nav button:disabled{opacity:.35;cursor:default}
+h2{font-size:22px;line-height:1.5;letter-spacing:-.25px;margin:9px 0 6px}
+.impact{color:#3b5166;font-size:14px;line-height:1.8;max-width:76ch}
+.editor{margin:18px 0 19px;border:1px solid #d7e1e9;border-radius:8px;overflow:hidden}
+.tools{justify-content:space-between;gap:10px;flex-wrap:wrap;background:#f7f9fb;padding:9px 13px;border-bottom:1px solid var(--line)}
+.file{gap:7px;font:13px var(--mono);overflow-wrap:anywhere;min-width:0}
+.file .icon{color:var(--soft)}
+.switch{display:flex;gap:3px}
+.switch button{color:var(--soft);padding:4px 9px;font-size:12px;font-weight:550;border-radius:5px}
+.switch button[aria-pressed=true]{background:#dcece9;color:#075d57}
+.code{overflow:auto;background:#fff;padding:10px 0;font:14px/26px var(--mono);tab-size:4}
+.lines{width:max-content;min-width:100%}
+.line{display:grid;grid-template-columns:43px 43px 28px auto;white-space:pre;padding-right:14px}
+.no,.sign{user-select:none;color:#687b8f;text-align:right;padding-right:10px;font-size:12px}
+.sign{font-size:14px;text-align:center;padding:0;border-left:1px solid #dfe6ed}
+.removed{background:#ffedf0}.removed .sign{color:#b8203b}
+.added{background:#e2f7ed}.added .sign{color:#08714e}
+.target{box-shadow:inset 3px 0 #ba3143}
+.kw{color:#7843aa}.type{color:#035b85}.method{color:#8a4f05}.str{color:#006252}
+.tip{display:flex;align-items:flex-start;gap:10px;margin-top:14px}
+.tip .icon{width:19px;height:19px;color:var(--teal);margin-top:3px}
+h3{font-size:15px;margin-bottom:3px}
+.tip p{font-size:14px;color:#405568;line-height:1.75}
+.location{margin-top:20px;padding-top:12px;border-top:1px solid var(--line);color:var(--soft);gap:7px;font:12px/1.6 var(--mono);overflow-wrap:anywhere}
+footer{padding:16px 0 24px;color:var(--muted);font-size:12px}
+.printonly{display:none}
+@media(max-width:1000px){.desk{grid-template-columns:32% minmax(0,1fr)}article{padding:20px}.filters{padding:14px 5px}.filters button{font-size:12px}.item{padding:16px}.item strong{font-size:14px}.item .where{font-size:12px}}
+@media(max-width:760px){header .row{min-height:57px}.mark{gap:5px}.mark span,.action .wide,.note,.item .icon{display:none}.logo{width:28px}.mark strong{font-size:18px}.actions{gap:6px}.action{font-size:12px;padding:6px 8px;gap:4px}.intro{padding:18px 1px}.intro.row{align-items:start}.scope{display:none}h1{font-size:21px}.title{gap:8px}.flag{font-size:12px;padding:3px 6px}.desk{display:block}.info{font-size:12px;gap:6px 14px}.info .branch{font-size:12px}aside{border:0}.filters{padding:9px 12px}.filters button{font-size:13px}.item{padding:10px 12px 10px 15px;display:flex;align-items:baseline;gap:10px}.item strong{margin:0;font-size:13px}.item .kind,.item .where{display:none}.item .level{flex-shrink:0}article{padding:16px 14px}.rule{font-size:11px}.nav{gap:4px}h2{font-size:19px}.file,.code{font-size:12px}.tools{padding:8px;gap:6px}.line{grid-template-columns:30px 30px 21px auto}.no{font-size:11px;padding-right:5px}.tip{gap:7px}.tip p,.impact{font-size:13px}footer.row{display:block}.editor{margin:14px 0}}
+@media screen and (max-width:1000px){.lines{width:100%}.line{white-space:pre-wrap;overflow-wrap:anywhere;grid-template-columns:32px 32px 21px minmax(0,1fr);padding-right:7px}.line>span:last-child{min-width:0}.code{line-height:22px}.no{padding-right:6px}footer span{display:block}}
+.code.fix .line{grid-template-columns:0 0 14px minmax(0,1fr)}
+.code.fix .sign{border:0}
+@page{margin:15mm}
+@media print{body{background:white}.wrap{width:100%}header .row{min-height:45px}.intro{padding:12px 0}.actions,.desk,footer,.switch,.nav{display:none}.printonly{display:block}article{break-inside:avoid;padding:15px 0}article+article{break-before:page}.code{font-size:11px;line-height:21px;overflow:visible}.line{grid-template-columns:32px 32px 21px 1fr;white-space:pre-wrap;overflow-wrap:anywhere}.lines{width:100%}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+[hidden]{display:none!important}
+.info b,.branch,.location span,.item,.tip>div,.title,.intro>div,.meta{min-width:0;overflow-wrap:anywhere}
+.flag[data-kind=clear]{background:var(--mint);color:var(--teal)}
+.flag[data-kind=none],.flag[data-kind=review]{background:#e0ebf7;color:#224f7c}
+.meta{color:var(--soft);font-size:13px;padding:12px 0}
+summary{cursor:pointer;font-weight:600}
+.meta p{margin:7px 0;font-family:var(--mono)}
+.gap{color:#982339;margin:-6px 0 14px;overflow-wrap:anywhere}
+#items{max-height:70vh;overflow:auto}
+#issue:empty,.filters:empty{display:none}
+h2,.impact,.tip p,.crumb,.note{overflow-wrap:anywhere}
+.item strong{padding-right:5px}
+.item .icon{top:21px}
+.line>span:last-child{unicode-bidi:isolate}
+#all .meta{margin:10px 0}
+@media(max-width:760px){.filters button{font-size:12px}.filters{padding:8px 4px}.intro.row{display:block}.intro .scope{display:flex;margin-top:8px}.mark .demo{display:none}#items{max-height:210px}.item strong{padding:0}}
+@media print{details.meta{display:none}.line{grid-template-columns:37px 37px 20px minmax(0,1fr)}.line>span:last-child{min-width:0}}
+</style>
+</head>
+<body>
+<header><div class="wrap row">
+  <div class="mark"><svg class="logo" viewBox="0 0 40 44" aria-hidden="true"><path d="M20 1 38 8v13C38 31 27 39 20 43 13 39 2 31 2 21V8Z" fill="#006e66"/><path d="M8 19q12-15 24 0-12 15-24 0Z" fill="#fff"/><circle cx="20" cy="19" r="5" fill="#006e66"/><path d="m15 31 5 4 5-4" fill="none" stroke="#9ee9d8" stroke-width="2.5"/></svg><strong>码哨</strong><span>CodeSentinel</span><i class="demo" id="tag"></i></div>
+  <div class="actions"><button class="action" id="print"><span data-icon="print"></span>打印</button><button class="action primary" id="save"><span data-icon="download"></span>导出 JSON</button></div>
+</div></header>
+<main class="wrap">
+  <section class="intro row">
+    <div><div class="title"><h1 id="title"></h1><span class="flag" id="flag"></span></div>
+    <div class="info" id="info"></div></div><div class="scope" id="changes"></div>
+  </section>
+  <div id="gap" class="gap" role="status"></div>
+  <div class="desk">
+    <aside aria-label="问题列表"><div class="filters" id="filters" aria-label="按风险筛选"></div>
+      <div id="items"></div><div class="note" id="policy"></div></aside>
+    <article id="issue" aria-live="polite"></article>
+  </div>
+  <details class="meta"><summary>文件清单与运行信息</summary><div id="metadata"></div></details>
+  <p class="printonly" id="printSummary"></p>
+  <section class="printonly" id="all"></section>
+  <footer class="row"><span id="footer"></span><span>本地只读报告，含代码片段，请妥善保管。</span></footer>
+</main>
+<noscript>请启用浏览器脚本来查看本地报告。</noscript>
+<script type="application/json" id="report-data">@@DATA@@</script>
+<script>
+'use strict';
+const icons={
+ print:'<path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11.5h1"/>',
+ download:'<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',
+ alert:'<path d="M10.3 4.5a2 2 0 0 1 3.4 0l8 14a1.7 1.7 0 0 1-1.5 2.5H3.8a1.7 1.7 0 0 1-1.5-2.5zM12 9v5m0 3v.3"/>',
+ branch:'<circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12m0 0q12 0 12-6"/>',
+ box:'<path d="M4 5q0-2 2-2h13v18H6q-2 0-2-2zM4 19q0-2 2-2h13M8 6v7"/>',
+ done:'<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+ file:'<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h5"/>',
+ right:'<path d="m9 5 7 7-7 7"/>',left:'<path d="m15 5-7 7 7 7"/>',
+ fix:'<path d="m14 5 5 5M4 20l4-1L21 6l-4-4L4 15z"/>',
+ test:'<path d="M8 3h8m-6 0v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8"/>'
+};
+const icon=k=>'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">'+icons[k]+'</svg>';
+document.querySelectorAll('[data-icon]').forEach(e=>e.outerHTML=icon(e.dataset.icon));
+const report=JSON.parse(document.getElementById('report-data').textContent);
+const issues=report.findings;
+const position=f=>f.line===null?'（文件级）':':'+esc(f.line)+(f.side==='old'?'（旧侧）':'');
+const emptyText=report.status==='complete'?'未发现问题':report.status==='empty'?'没有待审查的文件':'审查未完成';
+function summary(){
+  const r=report, c=r.coverage;
+  document.title='码哨 · '+r.project+' · '+r.runId;
+  get('title').textContent={complete:'审查完成',partial:'审查部分完成',failed:'审查失败',empty:'范围为空'}[r.status];
+  get('flag').dataset.kind=r.recommendation;
+  get('flag').textContent={hold:'建议暂缓提交',review:'建议复核',clear:'未发现问题',none:'无风险建议',incomplete:'覆盖不完整'}[r.recommendation];
+  get('tag').textContent=r.example?'示例报告':'本地报告';
+  const range=(r.base==='EMPTY_TREE'?'空树':'HEAD')+' → '+(r.scope==='staged'?'暂存区':'工作区');
+  get('info').innerHTML='<span>'+icon('box')+'<b>'+esc(r.project)+'</b></span><span class="branch">'+icon('branch')+esc(r.branch)+'</span><span>'+range+'</span>'+
+    (c?'<span>'+icon('done')+'已审查 '+esc(c.reviewed)+' / '+esc(c.total)+' 个文件</span><span>跳过 '+esc(c.skipped)+'　失败 '+esc(c.failed)+'</span>':'<span>无法统计覆盖</span>')+
+    '<span>耗时 '+esc(r.durationSeconds)+' 秒</span>';
+  if(r.changes)get('changes').innerHTML='<span class="plus">+'+esc(r.changes.added)+'</span>&nbsp;<span class="minus">−'+esc(r.changes.removed)+'</span>';
+  const failures=r.files.filter(f=>f.status==='failed');
+  if(failures.length)get('gap').textContent=r.message+' '+failures.map(f=>f.path+'（'+f.reason+'）').join('、');
+  get('policy').textContent=(r.policy.failOn==='none'?'未启用风险阻断。':'阻断阈值为 '+r.policy.failOn+'，'+(r.policy.blocked?'已触发。':'未触发。'))+'建议仅供参考，报告不会修改源码。';
+  get('footer').textContent=r.status+' / '+r.recommendation+'　'+r.model+'　'+r.usage.requests+' 次请求　'+(r.tokens??'未知')+' Token';
+  get('printSummary').textContent='高风险 '+r.risks.high+'　中风险 '+r.risks.medium+'　低风险 '+r.risks.low+'　'+get('footer').textContent;
+  const meta=['运行 '+r.runId+'　'+r.createdAt,'快照 '+(r.snapshotId??'不可用')+'　基准 '+(r.base??'不可用'),
+    '协议 '+r.schemaVersion+'　提示 '+r.promptVersion+'　规则 '+r.rulesVersion+'　'+r.parserVersion,
+    ...r.files.map(f=>[f.status, f.oldPath && f.oldPath!==f.path?f.oldPath+' →':'', f.path, f.ruleSource==='builtin'?'内置规则':'', f.reason, f.degradation].filter(Boolean).join('  '))];
+  get('metadata').innerHTML=meta.map(s=>'<p>'+esc(s)+'</p>').join('');
+}
+const labels={all:'全部',high:'高风险',medium:'中风险',low:'低风险'};
+const get=id=>document.getElementById(id);
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const short=f=>esc(f.path.split('/').pop()) + position(f);
+const colors=s=>esc(s).replace(/@[A-Za-z]+|\b(?:public|long|double|void|if|return|for|var|new)\b|\b[A-Z]\w*\b|\b\w+(?=\()/g,w=>'<span class="'+(/^[A-Z]/.test(w)?'type':w.startsWith('@')?'str':/^(public|long|double|void|if|return|for|var|new)$/.test(w)?'kw':'method')+'">'+w+'</span>');
+const risk=f=>'<span class="level '+esc(f.severity)+'">'+esc(labels[f.severity])+'</span><span class="kind">'+esc(f.category)+'</span>';
+let filter='all', selected=0, showFix=false;
+function rows(f,fix){
+  if(!fix && !f.diff.length)return '<div class="line"><span></span><span></span><span></span><span>'+esc(f.snippet)+'</span></div>';
+  const source=fix?f.sample.map(s=>['','',s]):f.diff;
+  return source.map(([old,newLine,code])=>{
+    const cls=old===null?'added':newLine===null?'removed':'';
+    return '<div class="line '+cls+(!fix && f.line!==null && (f.side==='old'?old:newLine)===f.line?' target':'')+'"><span class="no">'+esc(old??'')+'</span><span class="no">'+esc(newLine??'')+'</span><span class="sign">'+(cls==='added'?'+':cls==='removed'?'−':'')+'</span><span>'+colors(code)+'</span></div>';
+  }).join('');
+}
+function content(f,fix,i,n){
+  return '<div class="row"><div class="crumb"><span>'+risk(f)+'</span><span class="rule">'+esc(f.rule)+'</span></div>'+
+    '<div class="nav"><button data-move="-1" aria-label="上一条" '+(i===0?'disabled':'')+'>'+icon('left')+'</button>'+(i+1)+' / '+n+'<button data-move="1" aria-label="下一条" '+(i===n-1?'disabled':'')+'>'+icon('right')+'</button></div></div>'+
+    '<h2>'+esc(f.title)+'</h2><p class="impact">'+esc(f.trigger)+' '+esc(f.impact)+'</p>'+
+    '<div class="editor"><div class="tools"><span class="file">'+icon('file')+short(f)+'</span>'+(f.sample.length?'<div class="switch"><button data-mode="diff" aria-pressed="'+!fix+'">代码变更</button><button data-mode="fix" aria-pressed="'+fix+'">修复示例</button></div>':'')+'</div>'+
+    '<div class="code'+(fix?' fix':'')+'" tabindex="0" aria-label="'+(fix?'修复示例':'变更前后行号与代码')+'"><div class="lines">'+rows(f,fix)+'</div></div></div>'+
+    (f.assumption?'<p class="impact">'+esc(f.assumption)+'</p>':'')+
+    '<div class="tip">'+icon('fix')+'<div><h3>修复建议</h3><p>'+esc(f.advice)+'</p></div></div>'+
+    '<div class="tip">'+icon('test')+'<div><h3>如何验证</h3><p>'+esc(f.verify)+'</p></div></div>'+
+    '<div class="location">'+icon('file')+'<span>'+esc(f.path)+position(f)+'</span></div>'+
+    (f.line===null?'<p class="impact">'+esc(f.location)+'</p>':'');
+}
+const list=k=>issues.filter(f=>k==='all'||f.severity===k);
+function render(){
+  const group=list(filter),f=group[selected];
+  get('filters').innerHTML=Object.keys(labels).map(k=>'<button data-filter="'+k+'" aria-pressed="'+(k===filter)+'"'+(list(k).length?'':' disabled')+'>'+labels[k]+'<b>'+list(k).length+'</b></button>').join('');
+  get('items').innerHTML=group.map((v,j)=>'<button class="item" data-item="'+j+'" aria-current="'+(j===selected)+'">'+risk(v)+'<strong>'+esc(v.title)+'</strong><span class="where">'+short(v)+'</span>'+(j===selected?icon('right'):'')+'</button>').join('');
+  get('issue').innerHTML=f?content(f,showFix,selected,group.length):'<h2>'+esc(emptyText)+'</h2><p class="impact">'+esc(report.message)+'</p>';
+}
+document.querySelector('.desk').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const d=b.dataset;
+  showFix=d.mode==='fix';
+  if(d.filter){filter=d.filter;selected=0}
+  if(d.item!==undefined)selected=Number(d.item);
+  if(d.move)selected+=Number(d.move);
+  render();
+  const key=Object.keys(d)[0];
+  const next=document.querySelector('.desk [data-'+key+'="'+d[key]+'"]');
+  (next.disabled?document.querySelector('.item[aria-current=true]'):next).focus({preventScroll:true});
+});
+summary();
+get('print').onclick=()=>window.print();
+get('save').onclick=()=>{
+  const url=URL.createObjectURL(new Blob([get('report-data').textContent],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download='codesentinel-'+report.runId+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+};
+get('all').innerHTML=issues.map((f,i)=>'<article>'+content(f,false,i,issues.length)+(f.sample.length?'<h3>修复示例</h3><div class="code fix">'+rows(f,true)+'</div>':'')+'</article>').join('')+'<div class="meta">'+esc(get('policy').textContent)+get('metadata').innerHTML+'</div>';
+render();
+</script>
+</body>
+</html>

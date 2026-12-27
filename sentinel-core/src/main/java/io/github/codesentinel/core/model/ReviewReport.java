@@ -9,6 +9,35 @@ public record ReviewReport(String runId, ReviewRequest request, String snapshotI
                            List<FileOutcome> files, List<Finding> findings, Long tokens) {
     public enum Status { COMPLETE, PARTIAL, FAILED, EMPTY }
     public enum Recommendation { HOLD, REVIEW, CLEAR, INCOMPLETE, NONE }
+    public enum FailOn { NONE, HIGH, MEDIUM, LOW }
+
+    public record Risks(int high, int medium, int low) {}
+
+    public Risks risks() {
+        int high = 0, medium = 0, low = 0;
+        for (var finding : findings) {
+            switch (finding.candidate().severity()) {
+                case HIGH -> high++;
+                case MEDIUM -> medium++;
+                case LOW -> low++;
+            }
+        }
+        return new Risks(high, medium, low);
+    }
+
+    /** 仅反映审查与策略。交付错误由入口统一优先返回 2。 */
+    public int exitCode(FailOn threshold) {
+        return switch (status()) {
+            case PARTIAL, FAILED -> 2;
+            case EMPTY -> 0;
+            case COMPLETE -> switch (threshold) {
+                case NONE -> 0;
+                case HIGH -> risks().high() > 0 ? 1 : 0;
+                case MEDIUM -> risks().high() + risks().medium() > 0 ? 1 : 0;
+                case LOW -> findings.isEmpty() ? 0 : 1;
+            };
+        };
+    }
 
     public record Coverage(int reviewed, int skipped, int failed) {
         public int total() {
@@ -72,8 +101,7 @@ public record ReviewReport(String runId, ReviewRequest request, String snapshotI
             case FAILED, PARTIAL -> Recommendation.INCOMPLETE;
             case COMPLETE -> {
                 if (findings.isEmpty()) yield Recommendation.CLEAR;
-                boolean high = findings.stream().anyMatch(f -> f.candidate().severity() == FindingCandidate.Severity.HIGH);
-                yield high ? Recommendation.HOLD : Recommendation.REVIEW;
+                yield risks().high() > 0 ? Recommendation.HOLD : Recommendation.REVIEW;
             }
         };
     }

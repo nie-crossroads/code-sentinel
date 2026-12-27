@@ -78,7 +78,8 @@ public final class OpenAiChatModel implements ChatModel {
                 messages.add(Map.of("role", message.getMessageType().getValue(), "content", message.getText()));
             }
         }
-        var tools = ToolSpec.ALL.stream().map(ToolSpec::definition).map(d -> Map.of("type", "function",
+        var available = prompt instanceof ToolPrompt turn ? turn.tools() : ToolSpec.ALL;
+        var tools = available.stream().map(ToolSpec::definition).map(d -> Map.of("type", "function",
                 "function", Map.of("name", d.name(), "description", d.description(), "parameters", JSON.readTree(d.inputSchema())))).toList();
         var request = new LinkedHashMap<String, Object>();
         request.put("model", model);
@@ -86,7 +87,13 @@ public final class OpenAiChatModel implements ChatModel {
         request.put("tools", tools);
         request.put("max_tokens", 2048);
         request.put("stream", false);
-        if (deepSeek) request.put("thinking", Map.of("type", "disabled"));
+        if (deepSeek) {
+            request.put("thinking", Map.of("type", "disabled"));
+            // 待复核或纠错阶段只有一个合法工具时，同时约束服务端选择和本地白名单。
+            request.put("tool_choice", available.size() == 1
+                    ? Map.of("type", "function", "function", Map.of("name", available.getFirst().name()))
+                    : "required");
+        }
         return JSON.writeValueAsBytes(request);
     }
 
@@ -94,6 +101,11 @@ public final class OpenAiChatModel implements ChatModel {
         try {
             var root = JSON.readTree(bytes);
             var metadata = ChatResponseMetadata.builder();
+            // 评测对账只需要供应商返回的模型名和缓存用量，不保留请求或响应正文。
+            var name = root.path("model").asString("");
+            if (name.matches("[a-zA-Z0-9._:/-]{1,128}")) metadata.model(name);
+            var hit = root.at("/usage/prompt_cache_hit_tokens");
+            if (hit.isInt() && hit.asInt() >= 0) metadata.keyValue("cacheHitTokens", hit.asInt());
             var usage = root.at("/usage/total_tokens");
             if (usage.isInt() && usage.asInt() > 0) {
                 metadata.usage(new DefaultUsage(root.at("/usage/prompt_tokens").asInt(0),

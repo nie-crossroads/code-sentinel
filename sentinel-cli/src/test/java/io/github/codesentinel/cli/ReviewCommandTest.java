@@ -70,7 +70,10 @@ class ReviewCommandTest {
             review --max-tokens 0           | Token
             review --commit abc             | 尚未实现
             review --base main              | 尚未实现
-            report list                     | 尚未实现
+            review --fail-on critical       | --fail-on
+            review --format markdown        | 只支持
+            review --preview --format html  | 只支持
+            report unknown                  | 无法识别
             scan --path src                 | 尚未实现
             init                            | 尚未实现
             """)

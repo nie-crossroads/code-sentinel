@@ -31,6 +31,16 @@
                     <include>fixtures/**/*.java</include>
                     <include>expected/**/*.tsv</include>
                 </includes>
+                <excludes>
+                    <exclude>fixtures/mf-*/*.java</exclude>
+                </excludes>
+            </testResource>
+            <testResource>
+                <directory>../evaluation</directory>
+                <targetPath>local-evaluation</targetPath>
+                <includes>
+                    <include>fixtures/mf-*/*.java</include>
+                </includes>
             </testResource>
         </testResources>
     </build>

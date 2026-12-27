@@ -3,10 +3,12 @@ package io.github.codesentinel.analysis;
 import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParserConfiguration;
 import io.github.codesentinel.analysis.parser.SourceUnit;
+import io.github.codesentinel.analysis.rules.DecimalRounding;
+import io.github.codesentinel.analysis.rules.ArithmeticEvidence;
 import io.github.codesentinel.analysis.symbol.SnapshotSymbols;
 import io.github.codesentinel.core.model.CodeAnalysis;
 import io.github.codesentinel.core.model.CodeEvidence;
-import io.github.codesentinel.core.model.FindingCandidate;
+import io.github.codesentinel.core.model.Finding;
 import io.github.codesentinel.core.model.Proposal;
 import io.github.codesentinel.core.model.ReviewSnapshot;
 import io.github.codesentinel.core.port.CodeAnalyzer;
@@ -21,9 +23,15 @@ import io.github.codesentinel.core.model.ReviewSnapshot.Side;
 
 /** 一轮分析只接受内存快照。新旧侧分别建索引，避免已删除的类型参与新侧解析。 */
 public final class JavaCodeAnalyzer implements CodeAnalyzer {
+    public static final String RULES_VERSION = "v13";
     private static final int MAX_FILE_CHARS = 256 * 1024;
     private static final int MAX_SIDE_CHARS = 4 * 1024 * 1024;
     private static final int MAX_FILES = 1024;
+
+    @Override
+    public Optional<Explanation> explanation(Finding finding, List<CodeEvidence> evidence) {
+        return ArithmeticEvidence.explanation(finding, evidence);
+    }
 
     @Override
     public List<Proposal> candidates(List<CodeEvidence> evidence) {
@@ -32,13 +40,9 @@ public final class JavaCodeAnalyzer implements CodeAnalyzer {
             if (e.kind() == Kind.ROUNDING && e.side() == Side.OLD) existing.add(e.caller());
         }
         return evidence.stream().filter(e -> e.kind() == Kind.ROUNDING && e.side() == Side.NEW && e.changed()
-                && !existing.contains(e.caller()) && e.snippet().endsWith("CEILING)"))
-                .map(e -> new Proposal(e.snapshotId(), new FindingCandidate("CS-JAVA-001",
-                        FindingCandidate.Severity.MEDIUM, "浮点构造后向上舍入可能多收一分钱",
-                        e.path(), e.side(), e.snippet().replace("\r\n", "\n"),
-                        "若按十进制金额计费且 double 入参为 0.1", "二进制近似值向上舍入为 0.11，预期为 0.10",
-                        "按十进制输入构造金额或使用 BigDecimal.valueOf", "以 0.1 调用，断言两位结果为 0.10"),
-                        e.startLine(), e.caller())).toList();
+                && !existing.contains(e.caller()) && e.caller() != null && e.resolution() == Resolution.RESOLVED
+                && e.snippet().stripTrailing().endsWith(")") && e.endLine() - e.startLine() < 32)
+                .map(DecimalRounding::proposal).toList();
     }
 
     @Override

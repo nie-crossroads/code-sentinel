@@ -66,6 +66,8 @@ public final class SourceUnit {
         return result;
     }
 
+    public boolean changed(int line) { return changed(line, line); }
+
     private boolean changed(int start, int end) {
         for (var hunk : hunks) {
             int first = side == Side.NEW ? hunk.newStart() : hunk.oldStart();

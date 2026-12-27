@@ -56,7 +56,10 @@ record FrozenFile(String version, String text, Selection selection, String reaso
     }
 
     static final class Budget {
-        private long remaining = 32L * 1024 * 1024;
+        private long remaining;
+
+        Budget() { this(32L * 1024 * 1024); }
+        Budget(long remaining) { this.remaining = remaining; }
 
         FrozenFile reserve(long size) {
             if (size < 0 || size > 1024 * 1024) return fail("源文件超过 1 MiB 上限");

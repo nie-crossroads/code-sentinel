@@ -7,6 +7,14 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import io.github.codesentinel.analysis.parser.SourceUnit;
 import io.github.codesentinel.analysis.rules.DataEvidence;
+import io.github.codesentinel.analysis.rules.UpdateBinding;
+import io.github.codesentinel.analysis.rules.ArithmeticEvidence;
+import io.github.codesentinel.analysis.rules.DecimalConversion;
+import io.github.codesentinel.analysis.rules.DecimalContracts;
+import io.github.codesentinel.analysis.rules.MonitorEvidence;
+import io.github.codesentinel.analysis.rules.SemaphoreEvidence;
+import io.github.codesentinel.analysis.rules.AssertionEvidence;
+import io.github.codesentinel.analysis.rules.EmptyMatch;
 import io.github.codesentinel.analysis.spring.TransactionEvidence;
 import io.github.codesentinel.analysis.symbol.SnapshotSymbols;
 import io.github.codesentinel.core.model.CodeAnalysis.Link;
@@ -47,6 +55,14 @@ final class EvidenceCollector {
                 result.add(file.evidence(method, Kind.METHOD, name, null,
                         name == null ? Reason.MISSING_DEPENDENCY : Reason.NONE,
                         name == null ? "参数类型或声明无法唯一解析" : "方法声明"));
+                if (method instanceof MethodDeclaration declaration) {
+                    TransactionEvidence.entry(file, declaration, name, result, index);
+                    AssertionEvidence.collect(file, declaration, name, result);
+                    if (name != null) {
+                        DecimalContracts.inspect(file, declaration, name, result);
+                        EmptyMatch.inspect(file, declaration, name, result);
+                    }
+                }
             } else if (node instanceof VariableDeclarator variable && node.getParentNode().orElse(null) instanceof FieldDeclaration field) {
                 String owner = index.name(field.getParentNode().orElse(null));
                 if (owner != null) result.add(file.evidence(variable, Kind.FIELD, owner + "." + variable.getNameAsString(),
@@ -57,6 +73,8 @@ final class EvidenceCollector {
                         owner == null ? Reason.UNRESOLVED : Reason.NONE, "源码注解 @" + annotation.getNameAsString()));
             } else if (node instanceof MethodCallExpr call) {
                 invocation(file, call, result);
+            } else if (node instanceof BinaryExpr expression && expression.getOperator() == BinaryExpr.Operator.MULTIPLY) {
+                ArithmeticEvidence.product(file, expression, index.enclosingMethod(expression), result);
             } else if (node instanceof ObjectCreationExpr creation) {
                 DataEvidence.amount(file, creation, index.enclosingMethod(creation), result);
             } else if (node instanceof ClassOrInterfaceType declared && (declared.getParentNode().orElse(null)
@@ -69,6 +87,8 @@ final class EvidenceCollector {
                 }
             }
         }
+        MonitorEvidence.collect(file, index, result);
+        SemaphoreEvidence.collect(file, index, result);
         result.addAll(file.edits(result));
         return result;
     }
@@ -120,7 +140,13 @@ final class EvidenceCollector {
             links.add(new Link(file.path(), target.file().path(), test ? Relation.TEST : Relation.CALL));
         }
         result.add(file.evidence(call, Kind.CALL, symbol, caller, reason, detail));
-        TransactionEvidence.inspect(file, call, caller, symbol, target, result);
+        TransactionEvidence.inspect(file, call, caller, symbol, target, result, index);
         DataEvidence.inspect(file, call, caller, symbol, target, result);
+        UpdateBinding.inspect(file, call, caller, symbol, target, index, result);
+        if ("java.math.BigDecimal.divide(java.math.BigDecimal)".equals(symbol)) {
+            ArithmeticEvidence.division(file, call, caller, symbol, result);
+        } else if (target == null && symbol != null && symbol.startsWith("java.math.BigDecimal.")) {
+            DecimalConversion.inspect(file, call, caller, symbol, result);
+        }
     }
 }

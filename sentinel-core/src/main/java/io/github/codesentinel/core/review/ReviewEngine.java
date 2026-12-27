@@ -120,7 +120,7 @@ public final class ReviewEngine {
         changes.forEach(c -> { if (c.oldPath() != null) paths.add(c.oldPath()); });
         var items = evidence.stream().filter(e -> paths.contains(e.path()) && FileSelector.exclusion(e.path()) == null).toList();
         var links = analysis.links().stream().filter(l -> paths.contains(l.from()) && paths.contains(l.to())).toList();
-        return new ReviewSession(group, limited, new CodeAnalysis(snapshot.id(), items, links, Map.of()), budget, clock);
+        return new ReviewSession(group, limited, new CodeAnalysis(snapshot.id(), items, links, Map.of()), analyzer, budget, clock);
     }
 
     private void execute(ReviewSession session) {

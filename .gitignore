@@ -13,6 +13,19 @@ hs_err_pid*
 .DS_Store
 Thumbs.db
 
+# 新增评测数据、运行器、脚本、文档及运行产物暂留本机。已跟踪的基础回归样本继续保留。
+/evaluation/
+
+# 从离线报告导出的 JSON 和命令行示例输出可能含源码。
+codesentinel-????????-????-????-????-????????????.json
+codesentinel-plan.json
+codesentinel-evidence.json
+
+# 复制到 target 目录外的 Windows 便携包、校验文件和解压目录。
+codesentinel-*-windows-x64.zip
+codesentinel-*-windows-x64.zip.sha256
+codesentinel-*-windows-x64/
+
 # Local review data and credentials
 .codesentinel/
 .env

@@ -179,6 +179,25 @@ class GitSnapshotProviderTest {
     }
 
     @Test
+    void stagedPolicyAndBranchComeFromFrozenInventory() throws Exception {
+        init("sha256");
+        String settings = "policy: {failOn: high}";
+        write("codesentinel.yml", settings);
+        git("add", "--", "codesentinel.yml");
+        write("codesentinel.yml", "policy: {failOn: none}");
+        var provider = new GitSnapshotProvider(repo);
+        var staged = provider.captureLocal(new ReviewRequest(STAGED, null, null, false, false,
+                Set.of(ReviewRequest.Format.JSON), Set.of(), new ReviewRequest.Budget(1, Duration.ofSeconds(1))), true);
+        assertEquals(settings, staged.settings());
+        assertEquals("main", staged.branch());
+        assertEquals(repo.toRealPath(), staged.root());
+        assertTrue(staged.snapshot().reader().readFile("codesentinel.yml", NEW).isEmpty());
+        var workspace = provider.captureLocal(new ReviewRequest(WORKSPACE, null, null, false, false,
+                Set.of(ReviewRequest.Format.JSON), Set.of(), new ReviewRequest.Budget(1, Duration.ofSeconds(1))), true);
+        assertEquals("policy: {failOn: none}", workspace.settings());
+    }
+
+    @Test
     void exclusionsPrecedeAnyContentAccessForBothModes() throws Exception {
         init("sha1");
         write(FEE, STAGE);

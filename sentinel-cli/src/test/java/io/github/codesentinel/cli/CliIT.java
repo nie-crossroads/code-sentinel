@@ -75,9 +75,17 @@ class CliIT {
         if (args.equals("--version")) {
             assertEquals("CodeSentinel " + System.getProperty("cli.version"), out.strip());
         }
-        for (Path file : previous) {
-            assertEquals("上一次报告", Files.readString(file));
-            assertEquals(1_700_000_000_000L, Files.getLastModifiedTime(file).toMillis());
+        if (id.equals("A02") && !args.contains("--preview")) {
+            var data = new JsonMapper().readTree(Files.readString(reports.resolve("latest.json")));
+            assertEquals("empty", data.get("status").asString());
+            assertEquals(0, data.at("/usage/requests").asInt());
+            assertEquals(!args.contains("--format json"), Files.exists(reports.resolve("latest.html")));
+            if (args.contains("--format json")) assertEquals(data, new JsonMapper().readTree(out));
+        } else {
+            for (Path file : previous) {
+                assertEquals("上一次报告", Files.readString(file));
+                assertEquals(1_700_000_000_000L, Files.getLastModifiedTime(file).toMillis());
+            }
         }
         // 覆盖整个短命进程，避免轮询端口漏掉瞬时监听。先确认日志来自实际入口。
         String classes = Files.readString(temp.resolve("classes.log"));
@@ -88,7 +96,19 @@ class CliIT {
         }
         // S01/S02 不接触快照。采集快照时 JDK 的文件通道也会加载 SocketChannel 类型。
         if (id.equals("S01") || id.equals("S02")) assertFalse(classes.contains("] java.nio.channels.SocketChannel "));
-        System.out.println("旧报告内容及时间戳不变，未加载模型、HTTP 客户端或监听类。");
+        System.out.println("仅正式审查更新最近报告，未加载模型、HTTP 客户端或监听类。");
+    }
+
+    @Test
+    void onlyCurrentPromptTemplatesArePackaged() throws IOException {
+        try (var jar = new JarFile(System.getProperty("cli.jar"))) {
+            var templates = jar.stream().filter(entry -> !entry.isDirectory())
+                    .filter(entry -> entry.getName().startsWith("prompts/")).toList();
+            assertEquals(List.of("prompts/pro/direct.md", "prompts/pro/plan.md", "prompts/pro/review.md",
+                            "prompts/pro/tools.md", "prompts/pro/verify.md"),
+                    templates.stream().map(entry -> entry.getName()).sorted().toList());
+            for (var template : templates) assertTrue(template.getSize() > 0, template.getName());
+        }
     }
 
     @Test
@@ -231,6 +251,7 @@ class CliIT {
         Files.writeString(file, fixed);
         var result = offline(repo, true);
         assertEquals("complete", result.get("status").asString());
+        assertEquals("v15", result.get("promptVersion").asString());
         assertEquals(1, result.at("/coverage/reviewed").asInt());
         assertEquals(1, result.at("/coverage/skipped").asInt());
         assertEquals(2, result.get("findings").size());
@@ -238,14 +259,18 @@ class CliIT {
         assertEquals(9, result.at("/findings/1/line").asInt());
         assertEquals(2, result.at("/findings/0/sources").size());
         assertEquals("rule", result.at("/findings/1/sources/0").asString());
-        assertEquals(4, result.at("/usage/requests").asInt());
+        // 两个方法体随完整新增文件一并提供，按签名定位后只需提交与复核。
+        assertEquals(2, result.at("/usage/requests").asInt());
         var work = offline(repo, false);
         assertEquals("clear", work.get("recommendation").asString());
         assertEquals(0, work.get("findings").size());
         assertNotEquals(result.get("snapshotId"), work.get("snapshotId"));
         assertEquals(fixed, Files.readString(file));
         assertArrayEquals(index, Files.readAllBytes(repo.resolve(".git/index")));
-        assertFalse(Files.exists(repo.resolve(".codesentinel")));
+        var reports = repo.resolve(".codesentinel/reports");
+        assertEquals(work, new JsonMapper().readTree(Files.readString(reports.resolve("latest.json"))));
+        assertFalse(Files.exists(reports.resolve("latest.html")));
+        assertEquals(2, new io.github.codesentinel.report.ReportStore(repo).list().size());
     }
 
     private JsonNode offline(Path repo, boolean staged) throws Exception {
@@ -259,6 +284,47 @@ class CliIT {
         assertEquals(0, exit, output);
         assertFalse(output.contains("MOCK_EXCLUDED") || output.contains("WORKTREE_ONLY"));
         return new JsonMapper().readTree(output);
+    }
+
+    @Test
+    void r01AndR02ReadPolicyFromIndexAndKeepStdoutMachineReadable() throws Exception {
+        var repo = Files.createDirectory(temp.resolve("订单 demo"));
+        assertEquals(0, run(repo, List.of("git", "init", "-q", "--template=", "-b", "main")));
+        var settings = Files.writeString(repo.resolve("codesentinel.yml"), "policy: {failOn: high}");
+        String injection = "</script><img src=x onerror='window.injected=true'>";
+        Files.writeString(repo.resolve("支付 demo.java"), """
+                class Payment {
+                    void pay(int account) {
+                        charge(account); // %s
+                    }
+                    void charge(int account) {}
+                }
+                """.formatted(injection));
+        assertEquals(0, run(repo, List.of("git", "add", "--", ".")));
+        Files.writeString(settings, "policy: {failOn: none}");
+        var testClasses = Path.of(FixtureReview.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        var base = List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", testClasses + java.io.File.pathSeparator + System.getProperty("cli.jar"),
+                FixtureReview.class.getName(), "review", "--staged");
+        var reports = repo.resolve(".codesentinel/reports");
+        assertEquals(1, run(repo, base));
+        var result = new JsonMapper().readTree(Files.readString(reports.resolve("latest.json")));
+        assertTrue(result.at("/policy/blocked").asBoolean());
+        assertEquals("hold", result.get("recommendation").asString());
+        assertFalse(Files.readString(reports.resolve("latest.html")).contains(injection));
+        var jsonOnly = new ArrayList<>(base);
+        jsonOnly.addAll(List.of("--format", "json", "--fail-on", "none"));
+        assertEquals(0, run(repo, jsonOnly));
+        assertEquals("", Files.readString(temp.resolve("stderr")));
+        assertEquals(Files.readString(reports.resolve("latest.json")), Files.readString(temp.resolve("stdout")).strip());
+        assertTrue(Files.readString(reports.resolve("latest.json")).contains(injection));
+        assertFalse(Files.exists(reports.resolve("latest.html")));
+        var history = new ArrayList<>(List.of(base.getFirst(), "-jar", System.getProperty("cli.jar"), "report", "list"));
+        assertEquals(0, run(repo, history));
+        assertEquals(2, Files.readAllLines(temp.resolve("stdout")).size());
+        history.set(history.size()-1, "open");
+        assertEquals(2, run(repo, history));
+        assertTrue(Files.readString(temp.resolve("stderr")).contains("HTML 不存在"));
     }
 
     @Test

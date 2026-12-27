@@ -8,8 +8,6 @@ import io.github.codesentinel.analysis.parser.SourceUnit;
 import io.github.codesentinel.analysis.symbol.SnapshotSymbols.Decl;
 import io.github.codesentinel.core.model.CodeEvidence;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.List;
 import java.util.Set;
 
@@ -99,12 +97,17 @@ public final class DataEvidence {
             var mode = scale.getArgument(1).toString();
             detail += "，舍入 " + mode;
             if (scale.getArgument(0).toString().equals("2") && (mode.equals("RoundingMode.CEILING")
-                    || mode.equals("java.math.RoundingMode.CEILING"))) {
-                var value = direct ? new BigDecimal(0.1d) : BigDecimal.valueOf(0.1d);
-                detail += "，示例输入 double 0.1 得到 " + value.setScale(2, RoundingMode.CEILING).toPlainString();
-                if (direct && caller != null && simpleFeeMethod(scale, node.asObjectCreationExpr())) {
-                    output.add(file.evidence(scale, Kind.ROUNDING, symbol, caller, Reason.NONE,
-                            "double 形参直接参与向上舍入，可用 0.1 复现"));
+                    || mode.equals("java.math.RoundingMode.CEILING"))
+                    && simpleFeeMethod(scale, direct ? node.asObjectCreationExpr().getArgument(0)
+                                                    : node.asMethodCallExpr().getArgument(0))) {
+                var example = DecimalRounding.CEILING;
+                detail += "，示例输入 double " + example.input() + " 得到 " + (direct ? example.direct() : example.decimal());
+                if (direct && caller != null) {
+                    var proof = file.evidence(scale, Kind.ROUNDING, symbol, caller, Reason.NONE,
+                            "double 形参直接参与向上舍入。Java 验算输入 " + example.input() + "，构造器得到 "
+                                    + example.direct() + "，valueOf 得到 " + example.decimal());
+                    // 超出引文长度上限时仅保留金额线索，避免拿截断表达式生成候选。
+                    if (proof.snippet().length() < 320) output.add(proof);
                 }
             }
         }
@@ -112,8 +115,8 @@ public final class DataEvidence {
     }
 
     // 只对直接返回表达式的单语句方法构造规则候选。其他场景交给组内复核。
-    private static boolean simpleFeeMethod(MethodCallExpr scale, ObjectCreationExpr creation) {
-        if (!(creation.getArgument(0) instanceof NameExpr name)
+    private static boolean simpleFeeMethod(MethodCallExpr scale, Expression input) {
+        if (!(input instanceof NameExpr name)
                 || !(scale.getParentNode().orElse(null) instanceof ReturnStmt statement)
                 || !(statement.getParentNode().orElse(null) instanceof BlockStmt block)
                 || block.getStatements().size() != 1

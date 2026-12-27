@@ -56,6 +56,23 @@ class ReviewReportTest {
     }
 
     @Test
+    void riskThresholdNeverOverridesAnExecutionError() {
+        var high = finding("snapshot", "A.java", FindingCandidate.Severity.HIGH);
+        var medium = finding("snapshot", "A.java", FindingCandidate.Severity.MEDIUM);
+        var low = finding("snapshot", "A.java", FindingCandidate.Severity.LOW);
+        var complete = report(List.of(REVIEWED), high);
+        assertEquals(0, complete.exitCode(ReviewReport.FailOn.NONE));
+        assertEquals(1, complete.exitCode(ReviewReport.FailOn.HIGH));
+        assertEquals(1, complete.exitCode(ReviewReport.FailOn.MEDIUM));
+        assertEquals(2, report(List.of(REVIEWED, FAILED), high).exitCode(ReviewReport.FailOn.HIGH));
+        assertEquals(0, report(List.of(REVIEWED), medium).exitCode(ReviewReport.FailOn.HIGH));
+        assertEquals(1, report(List.of(REVIEWED), medium).exitCode(ReviewReport.FailOn.MEDIUM));
+        assertEquals(0, report(List.of(REVIEWED), low).exitCode(ReviewReport.FailOn.MEDIUM));
+        assertEquals(1, report(List.of(REVIEWED), low).exitCode(ReviewReport.FailOn.LOW));
+        assertEquals(0, report(List.of(SKIPPED)).exitCode(ReviewReport.FailOn.LOW));
+    }
+
+    @Test
     void separatesCompletionFromRisk() {
         var high = finding("snapshot", "A.java", FindingCandidate.Severity.HIGH);
         var medium = finding("snapshot", "A.java", FindingCandidate.Severity.MEDIUM);

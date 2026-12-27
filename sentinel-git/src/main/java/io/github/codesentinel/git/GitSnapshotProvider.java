@@ -36,6 +36,16 @@ public final class GitSnapshotProvider implements SnapshotProvider {
 
     @Override
     public ReviewSnapshot capture(ReviewRequest request) throws IOException {
+        return captureLocal(request, false).snapshot();
+    }
+
+    public record Local(Path root, String branch, ReviewSnapshot snapshot, String settings) {}
+
+    public static Path repositoryRoot(Path directory) throws IOException {
+        return GitProcess.open(directory).root();
+    }
+
+    public Local captureLocal(ReviewRequest request, boolean readSettings) throws IOException {
         if (request.scope() != STAGED && request.scope() != WORKSPACE) {
             throw new IllegalArgumentException("仅支持暂存区和工作区快照");
         }
@@ -55,15 +65,39 @@ public final class GitSnapshotProvider implements SnapshotProvider {
                 var oldFiles = objects(base, blobs);
                 var newFiles = workspace ? workspace(git.root(), inventory, stamps, budget)
                         : objects(inventory.index(), blobs);
+                String config = readSettings ? settings(git, inventory, workspace, stamps) : null;
                 beforeCheck.run();
                 if (workspace && !stamps.equals(WorkspaceFiles.inspect(git.root(), inventory))) continue;
                 if (!inventory.equals(GitInventory.scan(git, workspace))) continue;
-                return SnapshotFileReader.freeze(inventory.head(), workspace, oldFiles, newFiles);
+                return new Local(git.root(), inventory.branch(),
+                        SnapshotFileReader.freeze(inventory.head(), workspace, oldFiles, newFiles), config);
             }
         } catch (IllegalArgumentException e) {
             throw new IOException("快照包含无效路径或无法识别的 Git 元数据", e);
         }
         throw new IOException("采集期间 HEAD、索引或工作区持续变化，已尝试 " + ATTEMPTS + " 次，请稍后重试");
+    }
+
+    // 共享偏好与目标在同一轮冻结，配置正文不进入源文件读取器和模型工具。
+    private String settings(GitProcess git, GitInventory inventory, boolean workspace,
+                            Map<String, WorkspaceFiles.Stamp> stamps) throws IOException {
+        String path = "codesentinel.yml";
+        var entry = inventory.index().get(path);
+        FrozenFile file;
+        if (workspace) {
+            var stamp = stamps.get(path);
+            if (stamp == null) return null;
+            if (stamp.type() != WorkspaceFiles.Type.REGULAR || stamp.size() > 65536) {
+                throw new IOException("codesentinel.yml 需要不超过 64 KiB 的普通文件");
+            }
+            file = FrozenFile.decode(WorkspaceFiles.read(git.root(), path, stamp));
+        } else {
+            if (entry == null || entry.intentToAdd()) return null;
+            if (!entry.regular()) throw new IOException("codesentinel.yml 不能是符号链接或子模块");
+            file = GitBlobs.read(git, Set.of(entry.oid()), new FrozenFile.Budget(65536)).get(entry.oid());
+        }
+        if (file.text() == null) throw new IOException("codesentinel.yml 需要不超过 64 KiB 的 UTF-8 文本");
+        return file.text();
     }
 
     private void collect(Map<String, GitInventory.Entry> entries, Set<String> ids) {

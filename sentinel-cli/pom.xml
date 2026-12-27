@@ -27,6 +27,10 @@
             <artifactId>sentinel-agent</artifactId>
         </dependency>
         <dependency>
+            <groupId>io.github.niecrossroads</groupId>
+            <artifactId>sentinel-report</artifactId>
+        </dependency>
+        <dependency>
             <groupId>tools.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>
@@ -51,6 +55,21 @@
     </dependencies>
     <build>
         <finalName>codesentinel</finalName>
+        <testResources>
+            <testResource>
+                <directory>src/test/resources</directory>
+            </testResource>
+            <testResource>
+                <directory>../evaluation</directory>
+                <targetPath>local-evaluation</targetPath>
+                <includes>
+                    <include>fixtures/mf-*/*.java</include>
+                    <include>datasets/holdout/tx3/*</include>
+                    <include>datasets/holdout/money3/*</include>
+                    <include>datasets/holdout/money4/*</include>
+                </includes>
+            </testResource>
+        </testResources>
         <plugins>
             <plugin>
                 <artifactId>maven-jar-plugin</artifactId>

@@ -8,6 +8,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import io.github.codesentinel.analysis.parser.SourceUnit;
 import io.github.codesentinel.analysis.symbol.SnapshotSymbols.Decl;
+import io.github.codesentinel.analysis.symbol.SnapshotSymbols;
 import io.github.codesentinel.core.model.CodeEvidence;
 
 import java.util.List;
@@ -17,12 +18,24 @@ import static io.github.codesentinel.core.model.CodeEvidence.*;
 
 /** 记录源码能证明的调用和注解。代理、传播配置及入口处的活动事务仍需运行环境确认。 */
 public final class TransactionEvidence {
-    private static final String TX = "org.springframework.transaction.annotation.Transactional";
+    private static final String SPRING_TX = "org.springframework.transaction.annotation";
 
     private TransactionEvidence() {}
 
+    /** 即使被调类型不在快照中，入口本身声明的受检异常也能提供条件性回滚证据。 */
+    public static void entry(SourceUnit file, MethodDeclaration method, String symbol, List<CodeEvidence> output,
+                             SnapshotSymbols index) {
+        if (method.isPrivate() || method.isStatic()) return;
+        if (symbol != null) TransactionListener.inspect(file, method, symbol, output, index);
+        transaction(method).ifPresent(tx -> {
+            if (symbol != null) ExplicitRollback.inspect(file, method, tx, symbol, output, index);
+            if (!method.getThrownExceptions().isEmpty() && CheckedRollback.possibleEscape(method))
+                CheckedRollback.inspect(file, tx, method, method, symbol, symbol, output);
+        });
+    }
+
     public static void inspect(SourceUnit file, MethodCallExpr call, String caller, String symbol,
-                               Decl target, List<CodeEvidence> output) {
+                               Decl target, List<CodeEvidence> output, SnapshotSymbols index) {
         var outer = call.findAncestor(MethodDeclaration.class, method -> true).orElse(null);
         if (outer == null) return;
         boolean self = call.getScope().map(Expression::isThisExpr).orElse(true);
@@ -34,7 +47,20 @@ public final class TransactionEvidence {
             return;
         }
         if (!(target.node() instanceof MethodDeclaration callee)) return;
+        if (!outer.isPrivate() && !outer.isStatic() && !callee.getThrownExceptions().isEmpty()
+                && !outer.getThrownExceptions().isEmpty() && CheckedRollback.directCall(call, outer)) {
+            transaction(outer).ifPresent(tx ->
+                    CheckedRollback.inspect(file, tx, callee, call, symbol, caller, output));
+        }
         var tx = transaction(callee);
+        if (!self && symbol != null && caller != null && CheckedRollback.directCall(call, outer)) {
+            transaction(outer).ifPresent(entry -> {
+                TransactionEffects.inspect(file, call, outer, entry, callee, tx, caller, symbol, output);
+                if (!outer.isPrivate() && !outer.isStatic()) {
+                    ExceptionTypes.inspect(file, call, callee, entry, caller, output, index);
+                }
+            });
+        }
         if (tx.isEmpty()) return;
         String entry = transaction(outer).map(a -> "存在外围事务注解 " + a + "，需核对入口及传播设置")
                 .orElse("未见外围事务注解，调用方仍可能已有事务");
@@ -58,14 +84,22 @@ public final class TransactionEvidence {
     }
 
     private static Optional<AnnotationExpr> annotation(NodeWithAnnotations<?> node) {
-        return node.getAnnotations().stream().filter(a -> {
-            String name = a.getNameAsString();
-            if (TX.equals(name)) return true;
-            if (!name.equals("Transactional")) return false;
-            return a.findCompilationUnit().orElseThrow().getImports().stream()
-                    .anyMatch(i -> i.getNameAsString().equals(TX) || i.isAsterisk()
-                            && i.getNameAsString().equals("org.springframework.transaction.annotation"));
-        }).findFirst();
+        return node.getAnnotations().stream()
+                .filter(a -> springType(a, a.getNameAsString(), "Transactional")).findFirst();
+    }
+
+    static boolean springType(AnnotationExpr annotation, String name, String simple) {
+        String qualified = SPRING_TX + "." + simple;
+        if (qualified.equals(name)) return true;
+        if (!name.equals(simple)) return false;
+        var unit = annotation.findCompilationUnit().orElseThrow();
+        if (unit.findFirst(TypeDeclaration.class, t -> t.getNameAsString().equals(simple)).isPresent()) return false;
+        var imports = unit.getImports();
+        var explicit = imports.stream().filter(i -> !i.isAsterisk()
+                && i.getName().getIdentifier().equals(simple)).findFirst();
+        if (explicit.isPresent()) return explicit.get().getNameAsString().equals(qualified);
+        return imports.stream().anyMatch(i -> !i.isStatic() && i.isAsterisk()
+                && i.getNameAsString().equals(SPRING_TX));
     }
 
     private static boolean bean(MethodDeclaration method) {

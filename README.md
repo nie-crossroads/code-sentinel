@@ -2,7 +2,13 @@
 
 码哨是面向 Java / Spring 项目的只读代码审查 Agent。开发者可以在提交前检查即将提交的代码，团队可以在 PR / MR 中查看同一套审查结果。代码升级、漏洞修复和自动改写源码由其他项目承担。
 
-**当前进度**　P0.4 支持按组取证、问题复核和去重。可离线预览或提取静态证据，显式授权后可调用云端模型。终端和 JSON 可查看本次结果。HTML、历史和发布包留到 P0.5。
+**当前进度**　P0.5 本地版支持离线预览、静态取证、审查报告、历史查询和风险阈值。显式授权后才调用云端模型。Q01 v15 同集复验中，Java 上下文组在 40 个三文件合成样本上逐轮通过原门槛及两项新增指标。三轮合计命中 54/60，误报 2 条，错位 0 条，复核一致 59/59，金额算例正确 12/12。仍需人工复核 SQL 匹配、共享事务回滚、测试断言和并发计数，尚未验证真实业务项目。
+
+本轮审查可靠性优化以 v15 收尾。[基础回归样本](evaluation/README.md)随仓库提供。新增评测集、独立运行器、评分脚本及交接材料暂留本机，目录说明见本机 `evaluation/docs/README.md`，剩余风险见 `evaluation/docs/Q01-handoff.md`。
+
+运行时仅加载 [prompts/pro/](sentinel-agent/src/main/resources/prompts/pro/) 下的五个提示模板。报告和评测清单仍用 `promptVersion` 标记内容版本，当前为 `v15`。v1–v14 原文移至本机 `evaluation/archive/prompts/`，不随产品发布。首次切换目录后请执行下方的干净构建，清除旧版资源。
+
+Windows 11 x64 用户可直接按[安装与排障指南](packaging/README.md)使用便携包。源码构建通过后，在项目根目录用 PowerShell 7 执行 `& .\packaging\New-Distribution.ps1`，在 `packaging/target/` 获取 ZIP 和 SHA-256 校验文件。发行包只包含启动器、可执行 JAR、安装说明、协议、许可证和校验清单。
 
 | 项目标识 | 约定 |
 | --- | --- |
@@ -28,7 +34,7 @@
 
 其他环境可用 Maven Wrapper 构建，Windows 使用 `.\mvnw.cmd clean verify`，Linux / macOS 使用 `sh ./mvnw clean verify`。构建后也可直接运行 `java -jar sentinel-cli/target/codesentinel.jar --help`。
 
-`verify` 在临时 Git 仓库中构造测试基线，检查 SHA-1 和 SHA-256 对象、部分暂存、冲突、删除、重命名与只读性，并运行打包后的 JAR。可以手动复测下面两条命令，预期均在标准错误流提示原因并返回 2。
+`verify` 在临时 Git 仓库中构造测试基线，检查 SHA-1 和 SHA-256 对象、部分暂存、冲突、删除、重命名与只读性，并运行打包后的 JAR。未安装本机扩展样本时，仅依赖这些样本的 19 项多文件回归测试标为跳过。基础测试照常执行。可以手动复测下面两条命令，预期均在标准错误流提示原因并返回 2。
 
 ```powershell
 .\codesentinel.cmd review --staged --base main
@@ -96,8 +102,35 @@ database:
 ```
 
 - 每组独立会话。默认并发 4 组，每组 120 秒、最多 16 次模型调用，包含复核和重试。整轮累计用量达到 200,000 Token 后停止新请求。在途请求仍可能计费，`usage` 单列停止时的在途数、后续返回的用量和未决数。供应商未给出用量时 `tokens` 为 `null`，按提示字符数加 4096 折算本次预算。
-- 候选必须来自本组目标的变更行。程序核对快照、原文、方法和行号，无法唯一定位时只标文件，`line` 为 `null`。同一问题合并来源。模型指令不能写文件或执行命令。
-- `complete` 返回 0，风险建议为 `hold`、`review` 或 `clear`。未完成返回 2，保留已核验问题，逐文件列出原因，结论为 `partial / incomplete` 或 `failed / incomplete`。JSON 中的 `snippet` 含代码，请妥善保管。此阶段不写入报告目录。
+- 单个完整的小型新增文件在无关联上下文且不需要消歧时直接提供带行号的原文。其他变更继续按需查阅快照片段。候选必须来自本组目标的变更行，程序核对快照、原文、方法和行号，无法唯一定位时只标文件，`line` 为 `null`。同一问题合并来源。模型指令不能写文件或执行命令。
+- `complete` 默认返回 0，风险建议为 `hold`、`review` 或 `clear`。未完成返回 2，保留已核验问题，逐文件列出原因，结论为 `partial / incomplete` 或 `failed / incomplete`。
+
+## 报告、历史与阻断
+
+正式审查默认显示摘要，并把 HTML 和 JSON 保存到仓库根目录的 `.codesentinel/reports/YYYY-MM-DD/<runId>/`。空输入也能离线验证这条路径。预览、证据清单和未通过授权或配置检查的请求不更新历史。审查产物包含源码和模型文本，勿提交或公开分享。首次创建 `.codesentinel/` 时会在其中写入忽略规则，已有目录请确认已被 Git 忽略。
+
+```powershell
+& $cli review --staged --allow-cloud --open
+& $cli review --allow-cloud --format html,json --fail-on high
+& $cli report list
+& $cli report open
+```
+
+- `--format json` 保存本轮 JSON，标准输出为单个 JSON 对象，诊断走标准错误。只需终端时用 `--format console`。多种文件格式用逗号连接。显式指定 `--open` 需启用 HTML。
+- 历史查询无需密钥。按 `latest.run` 定位最近一次已落盘报告。仅有 JSON 时提示缺少 HTML，旧运行保留在各自目录。写入失败返回 2，可能留有当次文件，请按运行 ID 核对。HTML 可断网筛选、打印和导出完整结果。
+- [JSON Schema 1.0](sentinel-report/src/main/resources/schema/review-v1.json) 区分审查终态和风险建议。覆盖按文件终态计算，`total = reviewed + skipped + failed`。无法建立快照时，正式 JSON 输出的 `coverage` 为空。空树和未提交的目标不虚构提交 ID，位置由 `snapshotId`、`side`、`line`、`endLine` 标识，不能定位时行号为空。预览、静态证据和模型配置错误的范围清单有独立格式。
+
+仓库根目录可选的 `codesentinel.yml` 在本阶段只读取以下两节。暂存模式取索引版本，工作区模式使用 Git 枚举到的磁盘版本。命令行的 `--format` 和 `--fail-on` 优先。指定格式或检测到 `CI` 环境变量时，配置不会自动打开浏览器。
+
+```yaml
+report:
+  formats: [console, html, json]
+  openBrowser: false
+policy:
+  failOn: none
+```
+
+`none` 只给建议，`high`、`medium`、`low` 对达到或高于该级别的风险生效。完整审查触发阈值时保留报告并退出 1。执行、写入或打开失败优先退出 2。其余情况退出 0。
 
 ## 技术方案
 
@@ -134,7 +167,7 @@ flowchart TD
 
 ## 目标仓库速览
 
-目前已有根 POM、Maven Wrapper、`sentinel-core`、`sentinel-git`、`sentinel-java`、`sentinel-agent`、`sentinel-cli`、回归样本、构建工作流和数据库基线。其余模块按下列规划逐步接入。
+目前已有根 POM、Maven Wrapper、`sentinel-core`、`sentinel-git`、`sentinel-java`、`sentinel-agent`、`sentinel-report`、`sentinel-cli`、Windows 便携包、回归样本、构建工作流和数据库基线。其余模块按下列规划逐步接入。
 
 ```text
 code-sentinel/
@@ -145,7 +178,7 @@ code-sentinel/
 ├── sentinel-java/       AST、引用、Spring 与 MyBatis 证据
 ├── sentinel-agent/      ReactAgent、提示模板、只读工具
 ├── sentinel-report/     终端、HTML、JSON 和历史
-├── evaluation/          固定回归样例与真实模型评测
+├── evaluation/          基础回归样本和本机评测资料
 ├── integrations/        GitHub / GitLab 的独立发布步骤
 ├── extensions/idea/     后续插件
 ├── sentinel-server/     后续团队服务

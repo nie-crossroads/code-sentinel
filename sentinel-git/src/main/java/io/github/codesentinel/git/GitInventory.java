@@ -9,7 +9,7 @@ import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /** 路径以 NUL 分隔，空格、制表符和换行都属于路径本身。 */
-record GitInventory(String head, Map<String, Entry> index, Set<String> untracked) {
+record GitInventory(String head, String branch, Map<String, Entry> index, Set<String> untracked) {
     static final String EMPTY = "EMPTY_TREE";
     // --debug 仅用于索引的 stat 和扩展标志。格式未知时拒绝猜测，绝不退回 git status 或执行 clean 过滤器。
     private static final Pattern STAT = Pattern.compile(
@@ -46,14 +46,22 @@ record GitInventory(String head, Map<String, Entry> index, Set<String> untracked
         }
         Set<String> others = Set.of();
         if (workspace) {
-            String names = git.text("ls-files", "--others", "--exclude-standard", "-z", "--full-name");
+            String names = git.text("ls-files", "--others", "--exclude-standard", "--exclude=/.codesentinel/",
+                    "-z", "--full-name");
             if (!names.isEmpty()) {
                 // 未跟踪的嵌套仓库以目录形式列出，不进入其中。
                 others = Set.copyOf(Arrays.stream(names.split("\0"))
                         .map(path -> path.endsWith("/") ? path.substring(0, path.length() - 1) : path).toList());
             }
         }
-        return new GitInventory(head, entries, others);
+        String branch;
+        try {
+            branch = git.text("symbolic-ref", "--quiet", "--short", "HEAD").strip();
+        } catch (GitProcess.Failure failure) {
+            if (failure.code != 1) throw failure;
+            branch = "HEAD";
+        }
+        return new GitInventory(head, branch, entries, others);
     }
 
     Map<String, Entry> baseline(GitProcess git) throws IOException {

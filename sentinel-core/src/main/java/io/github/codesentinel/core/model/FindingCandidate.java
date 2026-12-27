@@ -8,6 +8,11 @@ public record FindingCandidate(String rule, Severity severity, String title, Str
                                String impact, String advice, String verify) {
     public enum Severity { HIGH, MEDIUM, LOW }
 
+    public FindingCandidate withSeverity(Severity level) {
+        return level == severity ? this : new FindingCandidate(rule, level, title, path, side, snippet,
+                trigger, impact, advice, verify);
+    }
+
     public FindingCandidate {
         Checks.text(rule, "规则编号");
         Objects.requireNonNull(severity, "风险等级");

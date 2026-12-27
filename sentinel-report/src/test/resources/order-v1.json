@@ -1,0 +1,384 @@
+{
+  "example": true,
+  "project": "order-service",
+  "branch": "feat/order-refund",
+  "scope": "staged",
+  "base": "HEAD",
+  "status": "complete",
+  "recommendation": "hold",
+  "durationSeconds": 24,
+  "coverage": {
+    "total": 8,
+    "reviewed": 8,
+    "skipped": 0,
+    "failed": 0
+  },
+  "changes": {
+    "added": 126,
+    "removed": 34
+  },
+  "findings": [
+    {
+      "severity": "high",
+      "category": "并发一致性",
+      "rule": "CS-JAVA-021",
+      "title": "并发退款可能重复入账",
+      "path": "src/main/java/com/example/order/service/RefundService.java",
+      "line": 84,
+      "impact": "两个请求同时读取到 PAID 状态后，都能执行余额入账。第 85 行才更新订单状态，此时第二笔入账已经发生。",
+      "diff": [
+        [
+          81,
+          81,
+          "public void refund(long orderId) {"
+        ],
+        [
+          82,
+          82,
+          "    Order order = orders.get(orderId);"
+        ],
+        [
+          83,
+          83,
+          "    if (order.status() != PAID) return;"
+        ],
+        [
+          null,
+          84,
+          "    wallet.credit(order.userId(), order.amount());"
+        ],
+        [
+          null,
+          85,
+          "    orders.markRefunded(orderId);"
+        ],
+        [
+          84,
+          86,
+          "}"
+        ]
+      ],
+      "advice": "若余额和订单在同一数据库，先用带 PAID 条件的更新取得处理权，仅允许更新成功的请求入账，并把两步放进同一事务。外部钱包还需使用稳定的退款幂等键。",
+      "verify": "对同一笔已支付订单并发发起两次退款，断言余额只增加一次。模拟入账失败，再确认订单状态回滚。",
+      "sample": [
+        "@Transactional",
+        "public void refund(long orderId) {",
+        "    if (orders.markRefundedIfPaid(orderId) != 1) return;",
+        "    Order order = orders.get(orderId);",
+        "    wallet.credit(order.userId(), order.amount());",
+        "}"
+      ],
+      "assumption": "假设钱包和订单共用本地事务，条件更新返回受影响行数。",
+      "endLine": 84,
+      "side": "new",
+      "symbol": null,
+      "location": "原文与变更匹配",
+      "snippet": "    wallet.credit(order.userId(), order.amount());",
+      "fingerprint": "d833588a08c12c567c766dafcb936a80f321824f290ce5cfea361731e427b5e3",
+      "sources": [
+        "model"
+      ],
+      "trigger": ""
+    },
+    {
+      "severity": "medium",
+      "category": "数据库访问",
+      "rule": "CS-DB-008",
+      "title": "退款列表逐条查询订单",
+      "path": "src/main/java/com/example/order/query/RefundQuery.java",
+      "line": 57,
+      "impact": "列表每多一条退款记录，就会多执行一次订单查询。在没有缓存的情况下，单页 50 条记录会追加 50 次查询。",
+      "diff": [
+        [
+          55,
+          55,
+          "List<Refund> rows = refunds.list(page);"
+        ],
+        [
+          null,
+          56,
+          "for (Refund row : rows) {"
+        ],
+        [
+          null,
+          57,
+          "    row.setOrder(orders.findById(row.orderId()));"
+        ],
+        [
+          null,
+          58,
+          "}"
+        ],
+        [
+          56,
+          59,
+          "return rows;"
+        ]
+      ],
+      "advice": "先对订单 ID 去重，再批量读取本页需要的订单。把结果按 ID 索引后回填到退款记录，空列表直接返回。",
+      "verify": "分别加载 1 条和 50 条退款记录，检查订单查询次数保持为 1。空页不应查询订单。",
+      "sample": [
+        "List<Refund> rows = refunds.list(page);",
+        "if (rows.isEmpty()) return rows;",
+        "var ids = rows.stream().map(Refund::orderId).distinct().toList();",
+        "var byId = orders.findMapByIds(ids);",
+        "rows.forEach(row -> row.setOrder(byId.get(row.orderId())));",
+        "return rows;"
+      ],
+      "assumption": "假设批量接口返回以订单 ID 为键的 Map。",
+      "endLine": 57,
+      "side": "new",
+      "symbol": null,
+      "location": "原文与变更匹配",
+      "snippet": "    row.setOrder(orders.findById(row.orderId()));",
+      "fingerprint": "664e27757fb64784840f12f06fbb16fdf393e638f1a45b3b3fbad9f517485743",
+      "sources": [
+        "model"
+      ],
+      "trigger": ""
+    },
+    {
+      "severity": "medium",
+      "category": "金额计算",
+      "rule": "CS-JAVA-036",
+      "title": "退款金额可能多收一分钱",
+      "path": "src/main/java/com/example/order/service/FeeCalculator.java",
+      "line": 42,
+      "impact": "将 double 直接传给 BigDecimal 构造器会保留二进制浮点误差。输入 0.1 并向上保留两位小数时，结果会变成 0.11。",
+      "diff": [
+        [
+          41,
+          41,
+          "BigDecimal fee(double value) {"
+        ],
+        [
+          42,
+          null,
+          "    return BigDecimal.valueOf(value);"
+        ],
+        [
+          null,
+          42,
+          "    return new BigDecimal(value)"
+        ],
+        [
+          null,
+          43,
+          "        .setScale(2, RoundingMode.CEILING);"
+        ],
+        [
+          43,
+          44,
+          "}"
+        ]
+      ],
+      "advice": "当前入参是 double，可用 BigDecimal.valueOf(value) 后再按业务规则取整。后续让金额从输入到计算全程保留十进制精度。",
+      "verify": "输入 0.1、0.11 和 0.111，检查结果分别为 0.10、0.11 和 0.12。",
+      "sample": [
+        "BigDecimal fee(double value) {",
+        "    return BigDecimal.valueOf(value)",
+        "        .setScale(2, RoundingMode.CEILING);",
+        "}"
+      ],
+      "assumption": "假设业务要求金额向上保留两位小数。",
+      "endLine": 42,
+      "side": "new",
+      "symbol": null,
+      "location": "原文与变更匹配",
+      "snippet": "    return new BigDecimal(value)",
+      "fingerprint": "50337eba07a7c8015518b0f55e1c36286e4d72321ae5e63e37335d2f9ab1ece3",
+      "sources": [
+        "model"
+      ],
+      "trigger": ""
+    },
+    {
+      "severity": "low",
+      "category": "测试质量",
+      "rule": "CS-TEST-004",
+      "title": "测试没有校验退款后的余额",
+      "path": "src/test/java/com/example/order/RefundServiceTest.java",
+      "line": 31,
+      "impact": "当前用例只验证订单状态。即使余额没有增加，只要状态已更新，这条测试仍会通过。",
+      "diff": [
+        [
+          29,
+          29,
+          "void shouldRefundPaidOrder() {"
+        ],
+        [
+          null,
+          30,
+          "    service.refund(orderId);"
+        ],
+        [
+          null,
+          31,
+          "    assertEquals(REFUNDED, orders.status(orderId));"
+        ],
+        [
+          30,
+          32,
+          "}"
+        ]
+      ],
+      "advice": "记录退款前余额，退款后断言余额增量等于退款金额，保留订单状态断言。",
+      "verify": "临时模拟钱包未入账的场景，确认测试能捕获错误。",
+      "sample": [
+        "var before = wallet.balance(userId);",
+        "service.refund(orderId);",
+        "assertEquals(REFUNDED, orders.status(orderId));",
+        "assertEquals(0, before.add(amount).compareTo(wallet.balance(userId)));"
+      ],
+      "assumption": "假设测试使用独立账户，且退款全额到账。",
+      "endLine": 31,
+      "side": "new",
+      "symbol": null,
+      "location": "原文与变更匹配",
+      "snippet": "    assertEquals(REFUNDED, orders.status(orderId));",
+      "fingerprint": "fcefdcfb61cc7b65c31dffe0773101ac276aa395352edb12fb54687ef81cccdf",
+      "sources": [
+        "model"
+      ],
+      "trigger": ""
+    }
+  ],
+  "schemaVersion": "1.0",
+  "createdAt": "2026-12-27T07:00:00Z",
+  "runId": "8d3179b2-abb5-497a-a4be-3035ff56842c",
+  "snapshotId": "order-example-v1",
+  "baseSha": null,
+  "headSha": null,
+  "target": "index",
+  "provider": "offline",
+  "model": "fixture",
+  "promptVersion": "v1",
+  "rulesVersion": "v1",
+  "parserVersion": "fixture",
+  "message": "审查完成",
+  "policy": {
+    "failOn": "none",
+    "blocked": false
+  },
+  "risks": {
+    "high": 1,
+    "medium": 2,
+    "low": 1
+  },
+  "summary": {
+    "total": 8,
+    "included": 8,
+    "skipped": 0,
+    "failed": 0
+  },
+  "groups": [],
+  "tokens": 0,
+  "usage": {
+    "requests": 0,
+    "peak": 0,
+    "knownTokens": 0,
+    "unknownRequests": 0,
+    "inFlightAtStop": 0,
+    "lateTokens": 0,
+    "outstanding": 0,
+    "stopReason": null
+  },
+  "files": [
+    {
+      "path": "src/main/java/com/example/order/service/RefundService.java",
+      "oldPath": "src/main/java/com/example/order/service/RefundService.java",
+      "newPath": "src/main/java/com/example/order/service/RefundService.java",
+      "kind": "modified",
+      "selection": "included",
+      "ruleSource": null,
+      "status": "reviewed",
+      "reason": null,
+      "groupId": "order",
+      "degradation": null
+    },
+    {
+      "path": "src/main/java/com/example/order/query/RefundQuery.java",
+      "oldPath": "src/main/java/com/example/order/query/RefundQuery.java",
+      "newPath": "src/main/java/com/example/order/query/RefundQuery.java",
+      "kind": "modified",
+      "selection": "included",
+      "ruleSource": null,
+      "status": "reviewed",
+      "reason": null,
+      "groupId": "order",
+      "degradation": null
+    },
+    {
+      "path": "src/main/java/com/example/order/service/FeeCalculator.java",
+      "oldPath": "src/main/java/com/example/order/service/FeeCalculator.java",
+      "newPath": "src/main/java/com/example/order/service/FeeCalculator.java",
+      "kind": "modified",
+      "selection": "included",
+      "ruleSource": null,
+      "status": "reviewed",
+      "reason": null,
+      "groupId": "order",
+      "degradation": null
+    },
+    {
+      "path": "src/test/java/com/example/order/RefundServiceTest.java",
+      "oldPath": "src/test/java/com/example/order/RefundServiceTest.java",
+      "newPath": "src/test/java/com/example/order/RefundServiceTest.java",
+      "kind": "modified",
+      "selection": "included",
+      "ruleSource": null,
+      "status": "reviewed",
+      "reason": null,
+      "groupId": "order",
+      "degradation": null
+    },
+    {
+      "path": "src/main/java/com/example/order/Order.java",
+      "oldPath": "src/main/java/com/example/order/Order.java",
+      "newPath": "src/main/java/com/example/order/Order.java",
+      "kind": "modified",
+      "selection": "included",
+      "ruleSource": null,
+      "status": "reviewed",
+      "reason": null,
+      "groupId": "order",
+      "degradation": null
+    },
+    {
+      "path": "src/main/java/com/example/order/OrderRepository.java",
+      "oldPath": "src/main/java/com/example/order/OrderRepository.java",
+      "newPath": "src/main/java/com/example/order/OrderRepository.java",
+      "kind": "modified",
+      "selection": "included",
+      "ruleSource": null,
+      "status": "reviewed",
+      "reason": null,
+      "groupId": "order",
+      "degradation": null
+    },
+    {
+      "path": "src/main/java/com/example/order/Wallet.java",
+      "oldPath": "src/main/java/com/example/order/Wallet.java",
+      "newPath": "src/main/java/com/example/order/Wallet.java",
+      "kind": "modified",
+      "selection": "included",
+      "ruleSource": null,
+      "status": "reviewed",
+      "reason": null,
+      "groupId": "order",
+      "degradation": null
+    },
+    {
+      "path": "src/main/java/com/example/order/Refund.java",
+      "oldPath": "src/main/java/com/example/order/Refund.java",
+      "newPath": "src/main/java/com/example/order/Refund.java",
+      "kind": "modified",
+      "selection": "included",
+      "ruleSource": null,
+      "status": "reviewed",
+      "reason": null,
+      "groupId": "order",
+      "degradation": null
+    }
+  ]
+}

@@ -20,38 +20,66 @@ import static io.github.codesentinel.agent.ToolSpec.JSON;
 
 /** 模型可以共享连接，Agent、对话、工具回调与重试状态严格按组创建。 */
 public final class SpringAiGroupReviewer implements GroupReviewer {
-    public static final String PROMPT_VERSION = "v1";
+    public static final String PROMPT_VERSION = "v15"; // 报告和评测记录使用的内容版本，独立于资源目录名。
     private final ChatModel model;
 
     public SpringAiGroupReviewer(ChatModel model) { this.model = Objects.requireNonNull(model); }
 
     @Override
     public void review(ReviewSession session) throws Exception {
-        var loop = new Loop(session, model);
+        var evidence = session.analysis().evidence().stream().filter(CodeEvidence::changed)
+                .filter(e -> session.group().targets().contains(e.path()))
+                .sorted(Comparator.comparingInt(SpringAiGroupReviewer::priority)).limit(32).toList();
+        var loop = new Loop(session, model, evidence);
         var group = session.group();
-        String system = template("review") + "\n" + template("verify");
+        String system = template("review") + "\n" + template("verify") + "\n"
+                + template(loop.addition.isPresent() ? "direct" : "tools");
         if (group.targets().size() > 1 || session.analysis().evidence().size() > 40) {
             system += "\n" + template("plan");
             session.trace("plan", "组内规划");
         }
         var agent = ReactAgent.builder().name("sentinel").model(loop).systemPrompt(system)
-                .tools(ToolSpec.ALL.stream().map(loop::callback).toList())
+                .tools(loop.specs.stream().map(loop::callback).toList())
                 .parallelToolExecution(false).wrapSyncToolsAsAsync(false).enableLogging(false).build();
         var input = new LinkedHashMap<String, Object>();
         input.put("snapshotId", session.snapshot().id());
         input.put("targets", new TreeSet<>(group.targets()));
         input.put("context", group.context().stream().sorted().limit(40).toList());
         input.put("rules", new TreeSet<>(group.rules()));
+        loop.addition.ifPresent(file -> {
+            input.put("addedLines", file.numberedLines());
+            if (!file.related().isEmpty()) input.put("relatedSources", file.related());
+            if (!loop.methods.isEmpty()) input.put("methods", loop.methods.stream()
+                    .map(e -> Map.of("symbol", e.symbol(), "first", e.startLine(), "last", e.endLine())).toList());
+        });
         input.put("changes", session.snapshot().changes().stream().map(c -> Map.of(
                 "path", c.path(), "kind", c.kind(), "oldPath", Objects.toString(c.oldPath(), ""),
                 "hunks", c.hunks().stream().limit(16).toList(), "totalHunks", c.hunks().size())).toList());
-        input.put("evidence", session.analysis().evidence().stream().filter(CodeEvidence::changed)
-                .filter(e -> session.group().targets().contains(e.path())).limit(32).toList());
+        // 完整原文已提供时省去重复的声明、变更片段和普通调用，保留领域线索。
+        input.put("evidence", loop.addition.isEmpty() ? evidence : evidence.stream().filter(e -> switch (e.kind()) {
+            case METHOD, FIELD, TYPE, ANNOTATION, CALL, CHANGE -> false;
+            default -> true;
+        }).toList());
         agent.call(new UserMessage(JSON.writeValueAsString(input)));
     }
 
+    private static int priority(CodeEvidence e) {
+        return switch (e.kind()) {
+            case TX_JOINS, TX_INDEPENDENT, TX_ROLLBACK, TX_EXCLUDED, PLAIN_SUBTRACTION,
+                    SQL_BINDING, SQL_BINDING_ALIGNED, SQL_BINDING_PERMUTED,
+                    CHECKED_TYPE, UNCHECKED_TYPE, EMPTY_MATCH, NONEMPTY_ASSERTION,
+                    PERMIT_EXCESS, PERMIT_SHORTFALL, PERMIT_BALANCED,
+                    DECIMAL_MAX, IGNORED_ADD, DIFFERENCE_DOWN, ABS_ADD,
+                    TX_AFTER_COMMIT, TX_BEFORE_COMMIT, TX_EXPLICIT_ROLLBACK -> 0;
+            case CHECKED_ROLLBACK -> Objects.equals(e.symbol(), e.caller()) ? 1 : 0;
+            case ROUNDING, EXACT_DIVISION, INT_PRODUCT, INTEGER_RATIO, DECIMAL_SHIFT, INT_NARROWING,
+                    EXACT_SHIFT, HALF_TIE, PLAIN_SCALE, MONITOR_ACCESS, TEST_ASSERTION, TRANSACTION, DATABASE -> 1;
+            default -> 2;
+        };
+    }
+
     private static String template(String name) throws IOException {
-        try (var in = SpringAiGroupReviewer.class.getResourceAsStream("/prompts/" + PROMPT_VERSION + "/" + name + ".md")) {
+        try (var in = SpringAiGroupReviewer.class.getResourceAsStream("/prompts/pro/" + name + ".md")) {
             return new String(Objects.requireNonNull(in).readAllBytes(), StandardCharsets.UTF_8);
         }
     }
@@ -60,14 +88,34 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
         private final ReviewSession session;
         private final ChatModel model;
         private final SnapshotTools tools;
+        private final Optional<CompactAddition> addition;
+        private final List<ToolSpec> specs;
+        private final List<CodeEvidence> methods;
+        private final EnumSet<EmptyReviewCheck> checks;
         private int invalid;
         private String retryTool;
+        private String correction;
+        private CandidateCheck check = CandidateCheck.NONE;
+        private ExceptionCheck exceptions = ExceptionCheck.NONE;
+        private TransactionCheck transaction = TransactionCheck.NONE;
+        private boolean wrongCandidateType;
+        private boolean checkEmptyConclusion;
+        private boolean rechecking;
         private boolean done;
 
-        Loop(ReviewSession session, ChatModel model) {
+        Loop(ReviewSession session, ChatModel model, List<CodeEvidence> evidence) {
             this.session = session;
             this.model = model;
             this.tools = new SnapshotTools(session);
+            addition = CompactAddition.from(session);
+            methods = addition.filter(CompactAddition::repeated).stream()
+                    .flatMap(file -> session.analysis().evidence().stream().filter(e -> e.kind() == CodeEvidence.Kind.METHOD
+                            && e.path().equals(file.path()) && e.side() == ReviewSnapshot.Side.NEW && e.symbol() != null))
+                    .toList();
+            specs = addition.map(file -> ToolSpec.direct(file, methods.stream().map(CodeEvidence::symbol).distinct().toList()))
+                    .orElse(ToolSpec.ALL);
+            checks = EmptyReviewCheck.forEvidence(evidence);
+            checkEmptyConclusion = !checks.isEmpty();
         }
 
         ToolCallback callback(ToolSpec spec) {
@@ -84,62 +132,170 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
                 args = spec.parse(input);
             } catch (RuntimeException malformed) {
                 retryTool = name;
-                invalid(name);
-                return "参数格式无效，请按工具声明修正后重试同一工具。";
-            }
-            if (retryTool != null && !retryTool.equals(name)) {
-                invalid(name);
-                return "请先修正上一次无效调用。";
+                return invalid(name, malformed instanceof ToolSpec.InvalidField field
+                        ? field.getMessage() : "参数必须是单个完整的 JSON 对象");
             }
             retryTool = null;
             try {
                 String result = switch (name) {
                     case "submitFinding" -> {
-                        session.submit(proposal(args));
+                        var proposal = proposal(args);
+                        var finding = session.submit(proposal);
+                        rechecking = false;
+                        // 无关候选撤回后，保留一次核实许可和金额条件的机会。
+                        if (!checks.contains(EmptyReviewCheck.PERMITS) && !checks.contains(EmptyReviewCheck.DECIMAL))
+                            checkEmptyConclusion = false;
+                        check = CandidateCheck.bind(finding, session.analysis().evidence());
+                        exceptions = ExceptionCheck.bind(finding, session.analysis().evidence());
+                        transaction = TransactionCheck.bind(finding, session.analysis().evidence());
+                        wrongCandidateType = exceptions.contradicts(finding.candidate());
+                        if (exceptions.active() || transaction.active()) yield check.feedback()
+                                + (transaction.active() ? transaction.feedback() : "")
+                                + (exceptions.active() ? exceptions.feedback() : "")
+                                + (wrongCandidateType ? "候选正文的异常分类存在冲突。撤回后可另行提交有依据的独立问题。" : "");
+                        if (check != CandidateCheck.NONE) yield check.feedback();
+                        var kinds = EnumSet.noneOf(CodeEvidence.Kind.class);
+                        for (var item : session.analysis().evidence()) {
+                            if (item.path().equals(proposal.candidate().path()) && item.side() == proposal.candidate().side())
+                                kinds.add(item.kind());
+                        }
+                        if (kinds.contains(CodeEvidence.Kind.MONITOR_ACCESS)) {
+                            yield "位置已核验。对照 MONITOR_ACCESS，把每个访问点的全部外层与内层锁代入实际参数。"
+                                    + "同一对象上共有的外层锁也互斥，不能只比较最内层。分别验证访问竞争与锁顺序死锁，"
+                                    + "若已有共同锁足以排除所报竞争，选 protected 并 withdraw。";
+                        }
+                        if (kinds.contains(CodeEvidence.Kind.TRANSACTION)) {
+                            yield "位置已核验。按实调签名逐字核对 TRANSACTION 对应声明，区分强制类型转换和同名重载。"
+                                    + "明确本次写入是否参与调用者事务、失败时实际抛出的异常与适用的回滚规则，再确认或撤回。";
+                        }
+                        if (kinds.contains(CodeEvidence.Kind.TEST_ASSERTION)) {
+                            yield "位置已核验。核对同一测试与同一对象。保持夹具和约定初值不变，说明现有断言全通过时哪项约定仍能失效。"
+                                    + "若只要求再次断言固定初值，或假设夹具被改动，请撤销。初值可变时另核实增量约束。";
+                        }
                         yield "位置已核验。请查找反例后用 resolveFinding 复核。";
                     }
                     case "resolveFinding" -> {
-                        session.resolve(args.get("decision").asString().equals("confirm"), args.get("reason").asString());
+                        String decision = args.get("decision").asString();
+                        String reason = args.get("reason").asString();
+                        boolean confirm = decision.equals("confirm");
+                        String assessment = args.get("assessment").asString();
+                        if (!ResolutionCheck.consistent(confirm, assessment, reason)) {
+                            // 保持候选未决，拒绝本次 next=finish。沿用全组纠错次数和请求预算。
+                            retryTool = name;
+                            yield invalid(name, "复核依据、判定与操作冲突。重新核实实调方法及保护，只有 violated 才能 confirm，"
+                                    + "protected 或 unproven 必须 withdraw。不要仅改写结论");
+                        }
+                        if (transaction.contradicts(assessment, reason)) {
+                            retryTool = name;
+                            yield invalid(name, "复核与同一入口的事务事实冲突。" + transaction.feedback());
+                        }
+                        if (exceptions.contradicts(reason) || confirm && wrongCandidateType) {
+                            retryTool = name;
+                            yield invalid(name, "异常分类与同一入口的类型事实冲突。" + exceptions.feedback()
+                                    + "原候选若因分类错误而不成立，请撤回。");
+                        }
+                        if ((confirm || check == CandidateCheck.EMPTY_MATCH) && check.contradicts(reason)) {
+                            retryTool = name;
+                            yield invalid(name, "复核依据与同一处已解析的事实冲突。" + check.feedback());
+                        }
+                        session.resolve(confirm, reason);
+                        if (confirm) checkEmptyConclusion = false;
+                        check = CandidateCheck.NONE;
+                        exceptions = ExceptionCheck.NONE;
+                        transaction = TransactionCheck.NONE;
+                        wrongCandidateType = false;
+                        session.trace(name, decision);
+                        if ("finish".equals(args.path("next").asString("")) && !recheckEmpty()) finish();
+                        if (rechecking) yield "该候选已撤回。请继续核对" + checks.iterator().next().label + "。";
                         yield "已复核";
                     }
                     case "finishReview" -> {
-                        if (!session.snapshot().id().equals(args.get("snapshotId").asString())) throw new IllegalArgumentException();
-                        session.finish();
-                        done = true;
+                        if (addition.isEmpty() && !session.snapshot().id().equals(args.get("snapshotId").asString()))
+                            throw new IllegalArgumentException();
+                        // 首次空结论与静态线索不一致时，再核对一次。允许确认无风险，不强制提交。
+                        if (recheckEmpty()) yield "复核空结论";
+                        finish();
                         yield "结束";
                     }
                     default -> tools.query(name, args);
                 };
-                session.trace(name, name.equals("resolveFinding") ? args.get("decision").asString() : "成功");
+                if (!name.equals("resolveFinding")) session.trace(name, "成功");
                 return result;
             } catch (RuntimeException rejected) {
                 if (name.equals("submitFinding") || name.equals("resolveFinding") || name.equals("finishReview")) {
                     retryTool = name;
-                    invalid(name);
-                    return "候选或状态无效，请核对必填字段、快照、目标、变更侧、原文与行号，重试同一工具。";
+                    return invalid(name, addition.isPresent() ? "核对非空行号与方法范围，仅在同文消歧时填写完全对应的 symbol，否则省略"
+                            : "核对快照、目标、变更侧与逐字引文，无法确定时省略 line 和 symbol");
                 }
                 session.trace(name, "拒绝：超出组权限、范围无效或证据不可用");
                 return "请求被拒绝，路径或行范围无效、超出权限或证据不可用";
             }
         }
 
-        private static Proposal proposal(JsonNode args) {
-            var candidate = new FindingCandidate(args.get("rule").asString(),
-                    FindingCandidate.Severity.valueOf(args.get("severity").asString().toUpperCase(Locale.ROOT)),
-                    args.get("title").asString(), args.get("path").asString(),
-                    ReviewSnapshot.Side.valueOf(args.get("side").asString().toUpperCase(Locale.ROOT)),
-                    args.get("snippet").asString(), args.get("trigger").asString(), args.get("impact").asString(),
-                    args.get("advice").asString(), args.get("verify").asString());
-            return new Proposal(args.get("snapshotId").asString(), candidate,
-                    args.has("line") ? args.get("line").asInt() : null, args.path("symbol").asString(null));
+        private boolean recheckEmpty() {
+            if (!checkEmptyConclusion || !session.canRecheck()) return false;
+            checkEmptyConclusion = false;
+            rechecking = true;
+            session.trace("recheck", checks.iterator().next().label);
+            return true;
         }
 
-        private void invalid(String name) {
-            session.trace(name, "无效响应");
+        private void finish() {
+            session.finish();
+            done = true;
+        }
+
+        private Proposal proposal(JsonNode args) {
+            String rule = args.get("rule").asString();
+            Integer line = args.has("line") ? args.get("line").asInt() : null;
+            String path = addition.map(CompactAddition::path).orElseGet(() -> args.get("path").asString());
+            var side = addition.isPresent() ? ReviewSnapshot.Side.NEW
+                    : ReviewSnapshot.Side.valueOf(args.get("side").asString().toUpperCase(Locale.ROOT));
+            String snippet = addition.map(file -> file.snippet(line, rule, session.analysis().evidence()))
+                    .orElseGet(() -> args.get("snippet").asString());
+            var candidate = new FindingCandidate(rule,
+                    FindingCandidate.Severity.valueOf(args.get("severity").asString().toUpperCase(Locale.ROOT)),
+                    args.get("title").asString(), path, side, snippet, args.get("trigger").asString(), args.get("impact").asString(),
+                    args.get("advice").asString(), args.get("verify").asString());
+            return new Proposal(addition.isPresent() ? session.snapshot().id() : args.get("snapshotId").asString(),
+                    candidate, line, args.path("symbol").asString(null));
+        }
+
+        private String invalid(String name, String diagnostic) {
+            session.trace(name, "无效响应：" + diagnostic);
+            correction = diagnostic + "。请按声明重新调用" + (retryTool == null ? "一个工具" : retryTool) + "。";
             if (++invalid >= 2) {
                 session.fail("模型输出无效，重试耗尽");
                 done = true;
             }
+            return correction;
+        }
+
+        private ToolPrompt turn(Prompt prompt) {
+            boolean pending = session.hasPending();
+            var available = specs.stream().filter(spec -> switch (spec.name()) {
+                case "submitFinding", "finishReview" -> !pending;
+                case "resolveFinding" -> pending;
+                default -> true;
+            }).filter(spec -> retryTool == null || spec.name().equals(retryTool)).toList();
+            int left = session.remainingRequests();
+            String reminder = left <= 3 ? "\n含本轮仅剩 " + left + " 次调用。" : "";
+            if (pending) {
+                reminder += "\n候选仍待复核。复核工具名为 resolveFinding，填写 reason、assessment、decision。"
+                        + "审完时在同一次调用中填 next=finish。不要再次提交或另调结束工具。";
+            } else if (left <= 3 && retryTool == null) {
+                reminder += "审完无待决候选时调用 finishReview。";
+            }
+            if (rechecking) {
+                reminder += "\n请独立复核初步空结论。";
+                for (var item : checks) reminder += item.prompt;
+                reminder += "有合法违约路径才提交候选。已保护或证据不足时仍调用 finishReview。";
+            }
+            if (correction != null) reminder += "\n上轮无效。" + correction
+                    + "本轮可选工具仅有 " + available.stream().map(ToolSpec::name).toList() + "。";
+            correction = null;
+            return new ToolPrompt(reminder.isEmpty() ? prompt
+                    : prompt.augmentSystemMessage(prompt.getSystemMessage().getText() + reminder), available);
         }
 
         @Override
@@ -147,9 +303,10 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
             while (!done) {
                 ChatResponse response;
                 Integer tokens = null;
+                var turn = turn(prompt);
                 session.beginRequest();
                 try {
-                    response = model.call(prompt);
+                    response = model.call(turn);
                     if (response != null && response.getMetadata().getUsage() != null) {
                         tokens = response.getMetadata().getUsage().getTotalTokens();
                     }
@@ -157,22 +314,25 @@ public final class SpringAiGroupReviewer implements GroupReviewer {
                     if (!failure.retryable()) {
                         session.stop(failure.getMessage());
                         done = true;
-                    } else invalid("model");
+                    } else invalid("model", "服务暂时不可用或响应格式异常");
                     continue;
                 } finally {
-                    session.endRequest(tokens, prompt.getContents().length() + 4096);
+                    session.endRequest(tokens, turn.getContents().length() + 4096);
                 }
                 var message = response != null && response.getResults().size() == 1 ? response.getResult().getOutput() : null;
                 if (message == null || message.getToolCalls().size() != 1) {
-                    invalid("model");
-                    prompt = prompt.augmentUserMessage(user -> new UserMessage(user.getText()
-                            + "\n请仅调用一个声明的工具，不能用自由文本结束。"));
+                    if (session.hasPending() && retryTool == null) retryTool = "resolveFinding";
+                    invalid("model", "每轮仅允许一次完整工具调用，不能用自由文本结束");
                     continue;
                 }
                 var call = message.getToolCalls().getFirst();
-                var spec = ToolSpec.ALL.stream().filter(t -> t.name().equals(call.name())).findFirst();
+                var spec = turn.tools().stream().filter(t -> t.name().equals(call.name())).findFirst();
                 if (spec.isEmpty() || !"function".equals(call.type()) || call.id() == null || call.id().isBlank()) {
-                    invalid("unknownTool");
+                    if (session.hasPending() && retryTool == null) retryTool = "resolveFinding";
+                    // 仅以本地常量分类，不回显未知工具名、参数或供应商标识。
+                    invalid("resolveFinding".equals(call.name()) ? "resolveFinding" : "unknownTool",
+                            spec.isEmpty() ? "该阶段未开放此工具"
+                            : !"function".equals(call.type()) ? "调用类型应为 function" : "调用标识为空");
                     continue;
                 }
                 if ("finishReview".equals(call.name())) {

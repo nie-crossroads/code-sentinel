@@ -1,6 +1,7 @@
 package io.github.codesentinel.core.review;
 
 import io.github.codesentinel.core.model.*;
+import io.github.codesentinel.core.port.CodeAnalyzer;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -11,6 +12,7 @@ public final class ReviewSession {
     private final ReviewGroup group;
     private final ReviewSnapshot snapshot;
     private final CodeAnalysis analysis;
+    private final CodeAnalyzer analyzer;
     private final EvidenceVerifier verifier;
     private final RunBudget budget;
     private final LongSupplier clock;
@@ -23,10 +25,11 @@ public final class ReviewSession {
     private String failure;
 
     ReviewSession(ReviewGroup group, ReviewSnapshot snapshot, CodeAnalysis analysis,
-                  RunBudget budget, LongSupplier clock) {
+                  CodeAnalyzer analyzer, RunBudget budget, LongSupplier clock) {
         this.group = group;
         this.snapshot = snapshot;
         this.analysis = analysis;
+        this.analyzer = analyzer;
         this.budget = budget;
         this.clock = clock;
         deadline = clock.getAsLong() + group.budget().timeoutPerGroup().toNanos();
@@ -36,6 +39,11 @@ public final class ReviewSession {
     public ReviewGroup group() { return group; }
     public ReviewSnapshot snapshot() { return snapshot; }
     public CodeAnalysis analysis() { return analysis; }
+    public synchronized boolean hasPending() { return pending != null; }
+    public synchronized int remainingRequests() { return group.budget().maxRounds() - calls; }
+    public synchronized boolean canRecheck() {
+        return remainingRequests() >= 2 && budget.stopped() == null && remaining() > 0;
+    }
     long remaining() { return deadline - clock.getAsLong(); }
 
     private void checkOpen() {
@@ -72,17 +80,27 @@ public final class ReviewSession {
         trace("rule", "已核验");
     }
 
-    public synchronized void submit(Proposal proposal) {
+    public synchronized Finding submit(Proposal proposal) {
         checkOpen();
         if (pending != null) throw new IllegalArgumentException("请先复核上一条候选");
         pending = verifier.verify(proposal, Finding.Source.MODEL);
+        return pending;
     }
 
     public synchronized void resolve(boolean confirm, String reason) {
         checkOpen();
         if (pending == null || reason.isBlank()) throw new IllegalArgumentException("缺少待复核候选或复核依据");
-        if (confirm) verified.add(new Finding(pending.candidate(), pending.evidence(), pending.fingerprint(),
-                pending.line(), pending.sources(), reason));
+        if (confirm) {
+            var candidate = pending.candidate();
+            var checked = analyzer.explanation(pending, analysis.evidence());
+            if (checked.isPresent()) {
+                var text = checked.get();
+                candidate = new FindingCandidate(candidate.rule(), candidate.severity(), text.title(), candidate.path(),
+                        candidate.side(), candidate.snippet(), text.trigger(), text.impact(), text.advice(), text.verify());
+                reason = text.assumption();
+            }
+            verified.add(new Finding(candidate, pending.evidence(), pending.fingerprint(), pending.line(), pending.sources(), reason));
+        }
         pending = null;
     }
 

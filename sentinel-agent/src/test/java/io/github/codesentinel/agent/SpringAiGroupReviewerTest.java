@@ -91,7 +91,7 @@ class SpringAiGroupReviewerTest {
         var corrected = run((Prompt p) -> switch (calls.get()) {
             case 1 -> tool("submitFinding", "{");
             case 2 -> tool("submitFinding", SUBMIT);
-            case 3 -> tool("resolveFinding", "{\"decision\":\"confirm\",\"reason\":\"重复请求未检查\"}");
+            case 3 -> tool("resolveFinding", "{\"assessment\":\"violated\",\"decision\":\"confirm\",\"reason\":\"重复请求未检查\"}");
             default -> tool("finishReview", FINISH);
         });
         assertEquals(ReviewReport.Status.COMPLETE, corrected.report().status());
@@ -160,7 +160,7 @@ class SpringAiGroupReviewerTest {
         var run = run((Prompt p) -> switch (calls.get()) {
             case 1 -> tool("readDiff", "{\"path\":\"A.java\"}");
             case 2 -> tool("submitFinding", last(p).contains("pay();") ? SUBMIT : "{}");
-            case 3 -> tool("resolveFinding", "{\"decision\":\"withdraw\",\"reason\":\"已核对幂等条件\"}");
+            case 3 -> tool("resolveFinding", "{\"assessment\":\"protected\",\"decision\":\"withdraw\",\"reason\":\"已核对幂等条件\"}");
             default -> tool("finishReview", FINISH);
         });
         assertEquals(ReviewReport.Status.COMPLETE, run.report().status(), run.groups().toString());

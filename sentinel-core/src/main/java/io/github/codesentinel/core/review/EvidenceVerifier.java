@@ -60,11 +60,13 @@ final class EvidenceVerifier {
                 CodeEvidence.Kind.CHANGE, start, start + snippet.size() - 1, true, null, reason,
                 unique ? "原文与变更匹配" : "多处变更含相同片段，仅定位到文件");
         String anchor = c.snippet();
-        // 金额规则取完整的 AST 表达式，使短引文与规则的完整引文共享身份。
+        // 同一处表达式可被引为短片段或整条 return 语句。只接受同一方法内的唯一匹配。
         if (unique && c.rule().equals("CS-JAVA-001")) {
-            anchor = evidence.stream().filter(e -> e.kind() == CodeEvidence.Kind.AMOUNT && e.path().equals(path)
-                    && e.side() == c.side() && e.startLine() == start && e.snippet().contains(c.snippet()))
-                    .map(CodeEvidence::snippet).findFirst().orElse(anchor);
+            var amounts = evidence.stream().filter(e -> e.kind() == CodeEvidence.Kind.AMOUNT && e.path().equals(path)
+                            && e.side() == c.side() && e.startLine() == start && Objects.equals(symbol, e.caller()))
+                    .map(e -> e.snippet().replace("\r\n", "\n").replace('\r', '\n'))
+                    .filter(text -> text.contains(c.snippet()) || c.snippet().contains(text)).limit(2).toList();
+            if (amounts.size() == 1) anchor = amounts.getFirst();
         }
         String id = fingerprint(c.rule(), c.path(), c.side().name(), Objects.toString(symbol, ""),
                 anchor.strip().replaceAll("\\s+", " "));
@@ -107,6 +109,13 @@ final class EvidenceVerifier {
                 var sources = EnumSet.copyOf(left.sources());
                 sources.addAll(right.sources());
                 var best = left.candidate().severity().compareTo(right.candidate().severity()) < 0 ? left : right;
+                // 只对同一指纹且确有本地规则来源的金额问题采用已验算的文案。
+                // 模型可能在标题、验证步骤和复核理由中分别引入错误数字。
+                if ("CS-JAVA-001".equals(best.candidate().rule()) && sources.contains(Finding.Source.RULE)) {
+                    var local = left.sources().contains(Finding.Source.RULE) ? left : right;
+                    return new Finding(local.candidate().withSeverity(best.candidate().severity()), local.evidence(),
+                            local.fingerprint(), local.line(), sources, "以入参代表原始十进制金额为前提，已用本地 Java 验算。");
+                }
                 return new Finding(best.candidate(), best.evidence(), best.fingerprint(), best.line(), sources,
                         right.assumption() == null ? left.assumption() : right.assumption());
             });

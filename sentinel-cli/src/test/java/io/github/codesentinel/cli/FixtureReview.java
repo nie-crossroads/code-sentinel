@@ -41,6 +41,22 @@ public final class FixtureReview {
         if (path.endsWith("Timeout.java")) {
             try { Thread.sleep(60_000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
+        if (input.has("addedLines")) {
+            if (prompt.getInstructions().getLast() instanceof ToolResponseMessage) {
+                return reply(prompt, "resolveFinding", Map.of("assessment", "violated", "decision", "confirm", "reason", "指定输入下未见保护条件", "next", "finish"));
+            }
+            for (var line : input.get("addedLines").properties()) {
+                String code = line.getValue().asString();
+                if (code.contains("return " + DEFECT + ";") || code.contains("charge(account);")) {
+                    var candidate = code.contains("charge(account);") ? repeatedCharge() : amount();
+                    candidate.put("line", Integer.parseInt(line.getKey()));
+                    if (input.has("methods") && content.contains("class Pair"))
+                        candidate.put("symbol", "example.Pair.fee(double)");
+                    return reply(prompt, "submitFinding", candidate);
+                }
+            }
+            return reply(prompt, "finishReview", Map.of("reason", "未发现错误的进位操作"));
+        }
         if (!(prompt.getInstructions().getLast() instanceof ToolResponseMessage message)) {
             return reply(prompt, "readDiff", Map.of("path", path));
         }
@@ -48,36 +64,37 @@ public final class FixtureReview {
         if (last.name().equals("readDiff")) {
             var data = JSON.readTree(last.responseData());
             if (data.toString().contains("charge(account);")) {
-                return reply(prompt, "submitFinding", Map.ofEntries(Map.entry("snapshotId", snapshot),
-                        Map.entry("path", path), Map.entry("side", "new"), Map.entry("rule", "CS-REPEAT"),
-                        Map.entry("snippet", "charge(account);"), Map.entry("title", "重复扣款"),
-                        Map.entry("severity", "high"), Map.entry("trigger", "同一账户重复执行"),
-                        Map.entry("impact", "余额减少两次"), Map.entry("advice", "增加条件检查"),
-                        Map.entry("verify", "重放同一请求")));
+                var candidate = repeatedCharge();
+                candidate.putAll(Map.of("snapshotId", snapshot, "path", path, "side", "new", "snippet", "charge(account);"));
+                return reply(prompt, "submitFinding", candidate);
             }
             boolean defect = data.get("first12LinesPerSide").valueStream().anyMatch(row ->
                     row.get("side").asString().equals("new") && row.get("lines").valueStream()
                             .anyMatch(line -> line.asString().contains("return " + DEFECT + ";")));
             if (defect) {
-                var candidate = new LinkedHashMap<String, Object>();
+                var candidate = amount();
                 candidate.put("snapshotId", snapshot);
                 candidate.put("path", path);
-                candidate.put("rule", "CS-JAVA-001");
-                candidate.put("severity", "medium");
                 candidate.put("side", "new");
-                candidate.put("title", "向上进位多收一分钱");
                 candidate.put("snippet", DEFECT);
                 if (data.toString().contains("class Pair")) candidate.put("symbol", "example.Pair.fee(double)");
-                candidate.put("trigger", "十进制金额 0.1 以 double 传入");
-                candidate.put("impact", "向上舍入得到 0.11");
-                candidate.put("advice", "改用 BigDecimal.valueOf");
-                candidate.put("verify", "断言结果为 0.10");
                 return reply(prompt, "submitFinding", candidate);
             }
         } else if (last.name().equals("submitFinding")) {
-            return reply(prompt, "resolveFinding", Map.of("decision", "confirm", "reason", "在指定输入下，未发现提前返回或其他保护"));
+            return reply(prompt, "resolveFinding", Map.of("assessment", "violated", "decision", "confirm", "reason", "在指定输入下，未发现提前返回或其他保护"));
         }
         return reply(prompt, "finishReview", Map.of("snapshotId", snapshot));
+    }
+
+    private static Map<String, Object> repeatedCharge() {
+        return new LinkedHashMap<>(Map.of("rule", "CS-REPEAT", "title", "重复扣款", "severity", "high",
+                "trigger", "同一账户重复执行", "impact", "余额减少两次", "advice", "增加条件检查", "verify", "重放同一请求"));
+    }
+
+    private static Map<String, Object> amount() {
+        return new LinkedHashMap<>(Map.of("rule", "CS-JAVA-001", "severity", "medium", "title", "向上进位多收一分钱",
+                "trigger", "十进制金额 0.1 以 double 传入", "impact", "向上舍入得到 0.11",
+                "advice", "改用 BigDecimal.valueOf", "verify", "断言结果为 0.10"));
     }
 
     private static ChatResponse reply(Prompt prompt, String name, Map<String, ?> payload) {

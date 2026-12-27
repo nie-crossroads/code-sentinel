@@ -1,6 +1,10 @@
 package io.github.codesentinel.cli;
 
 import io.github.codesentinel.analysis.JavaCodeAnalyzer;
+import io.github.codesentinel.agent.SpringAiGroupReviewer;
+import io.github.codesentinel.core.model.ReviewReport;
+import io.github.codesentinel.core.model.ReviewRun;
+import io.github.codesentinel.report.*;
 import io.github.codesentinel.core.review.GroupPlanner;
 import io.github.codesentinel.core.review.ReviewEngine;
 import io.github.codesentinel.core.port.GroupReviewer;
@@ -20,8 +24,9 @@ import picocli.CommandLine.Spec;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.EnumSet;
-import java.util.Locale;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
 import java.util.Set;
 import java.util.concurrent.Callable;
 
@@ -56,8 +61,11 @@ final class ReviewCommand implements Callable<Integer> {
     private boolean evidence;
 
     @Option(names = "--format", paramLabel = "<formats>",
-            description = "默认输出到终端，单独指定 json 可导出结果")
-    private String format = "console,html,json";
+            description = "默认 console,html,json。单独指定 json 时标准输出只含 JSON")
+    private String format;
+
+    @Option(names = "--fail-on", description = "达到此风险级别时退出 1，可选 none、high、medium、low")
+    private String failOn;
 
     @Option(names = "--open", description = "生成 HTML 后打开报告")
     private boolean open;
@@ -94,12 +102,27 @@ final class ReviewCommand implements Callable<Integer> {
             return 2;
         }
         boolean json = request.formats().equals(Set.of(Format.JSON));
-        if (open || !json && !request.formats().contains(Format.CONSOLE)) {
-            command.getErr().println("当前仅支持终端或 --format json，HTML 和 --open 将在 P0.5 接入。");
+        if (request.formats().contains(Format.MARKDOWN) || (preview || evidence) && format != null
+                && !json && !request.formats().equals(Set.of(Format.CONSOLE))) {
+            command.getErr().println("预览和证据清单只支持 console 或 json，正式审查另支持 html。");
             return 2;
         }
+        long start = System.nanoTime();
         try {
-            var snapshot = new GitSnapshotProvider(Path.of(".")).capture(request);
+            var local = new GitSnapshotProvider(Path.of(".")).captureLocal(request, !preview && !evidence);
+            var snapshot = local.snapshot();
+            if (!preview && !evidence) {
+                ReportOptions options;
+                try {
+                    options = ReportOptions.resolve(local.settings(), format, open, failOn, System.getenv("CI") != null);
+                } catch (IllegalArgumentException invalid) {
+                    command.getErr().println("配置错误：" + invalid.getMessage());
+                    return 2;
+                }
+                request = new ReviewRequest(request.scope(), null, null, false, options.open(), options.formats(),
+                        request.rules(), request.budget());
+                return review(new ReviewPlan(request, snapshot), local, options.threshold(), start);
+            }
             var plan = new ReviewPlan(request, snapshot);
             if (evidence) {
                 var analysis = new JavaCodeAnalyzer().analyze(snapshot);
@@ -115,7 +138,6 @@ final class ReviewCommand implements Callable<Integer> {
                 }
                 return 0;
             }
-            if (!preview && !plan.empty()) return review(plan, json);
             var output = new PlanOutput(plan);
             command.getOut().print(json ? output.json() : output.console());
             if (command.getOut().checkError()) {
@@ -128,12 +150,26 @@ final class ReviewCommand implements Callable<Integer> {
             }
             return 0;
         } catch (IOException e) {
-            command.getErr().println("无法建立快照：" + e.getMessage());
+            String reason = "无法建立快照：" + PlanOutput.display(e.getMessage());
+            command.getErr().println(reason);
+            if (json && !preview && !evidence) {
+                var report = new ReviewReport(UUID.randomUUID().toString(), request, null, reason, List.of(), List.of(), 0L);
+                var run = new ReviewRun(report, new ReviewRun.Usage(0,0,0,0,0,0,0,null), List.of());
+                command.getOut().println(new JsonWriter().render(ReportDocument.from(run, null,
+                        metadata("未知", "未知", "offline", "offline", start), ReviewReport.FailOn.NONE)));
+            }
             return 2;
         }
     }
 
-    private int review(ReviewPlan plan, boolean json) {
+    private ReportDocument.Metadata metadata(String project, String branch, String provider, String model, long start) {
+        return new ReportDocument.Metadata(project, branch, provider, model, SpringAiGroupReviewer.PROMPT_VERSION,
+                JavaCodeAnalyzer.RULES_VERSION, "JavaParser 3.28.2", reviewer != null, Instant.now(), (System.nanoTime() - start) / 1_000_000);
+    }
+
+    private int review(ReviewPlan plan, GitSnapshotProvider.Local local, ReviewReport.FailOn threshold, long start) {
+        var formats = plan.request().formats();
+        boolean json = formats.equals(Set.of(Format.JSON));
         var command = spec.commandLine();
         var out = command.getOut();
         var err = command.getErr();
@@ -169,8 +205,28 @@ final class ReviewCommand implements Callable<Integer> {
                     PlanOutput.lower(plan.request().scope()), provider, model);
         }
         var run = new ReviewEngine(new JavaCodeAnalyzer(), selected).review(plan);
-        var output = new ReviewOutput(plan, run, provider, model);
-        out.print(json ? output.json() : output.console());
+        var document = ReportDocument.from(run, plan.snapshot(), metadata(java.util.Objects.toString(local.root().getFileName(), "/"),
+                local.branch(), provider, model, start), threshold);
+        if (json) out.println(new JsonWriter().render(document));
+        if (formats.contains(Format.CONSOLE)) out.print(new ConsoleWriter().render(document));
+        if (formats.contains(Format.JSON) || formats.contains(Format.HTML)) {
+            boolean saved = false;
+            try {
+                var store = new ReportStore(local.root());
+                var directory = store.save(document, formats);
+                saved = true;
+                if (!json) {
+                    if (formats.contains(Format.HTML)) out.println("HTML  " + PlanOutput.display(directory.resolve("report.html").toString()));
+                    if (formats.contains(Format.JSON)) out.println("JSON  " + PlanOutput.display(directory.resolve("report.json").toString()));
+                }
+                if (plan.request().open()) ReportCommand.browse(store.html(directory));
+            } catch (IOException | SecurityException failure) {
+                out.flush();
+                err.println((saved ? "报告已保存，无法打开。" : "本次报告写入失败，请检查 .codesentinel 目录与写入权限。")
+                        + PlanOutput.display(String.valueOf(failure.getMessage())));
+                return 2;
+            }
+        }
         if (out.checkError()) {
             err.println("审查结果输出失败。");
             return 2;
@@ -179,7 +235,7 @@ final class ReviewCommand implements Callable<Integer> {
             err.println("审查未完成，请检查失败原因和预算后重试。");
             return 2;
         }
-        return 0;
+        return run.report().exitCode(threshold);
     }
 
     private int unavailable(ReviewPlan plan, boolean json, String reason) {
@@ -210,14 +266,8 @@ final class ReviewCommand implements Callable<Integer> {
         } else if (range != null && range.staged) {
             scope = Scope.STAGED;
         }
-        var formats = EnumSet.noneOf(Format.class);
-        for (String value : format.split(",", -1)) {
-            try {
-                formats.add(Format.valueOf(value.strip().toUpperCase(Locale.ROOT)));
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("--format 不支持空值或未知格式，请使用 console、html、json 或 markdown");
-            }
-        }
+        if (failOn != null) ReportOptions.threshold(failOn);
+        var formats = ReportOptions.formats(format == null ? "console,html,json" : format);
         return new ReviewRequest(scope, base, target, preview, open, formats, Set.of("java", "springTransaction"),
                 new ReviewRequest.Budget(concurrency, Duration.ofSeconds(timeout), rounds, tokens));
     }

@@ -11,7 +11,7 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 
-@Command(name = "codesentinel", subcommands = ReviewCommand.class,
+@Command(name = "codesentinel", subcommands = { ReviewCommand.class, ReportCommand.class },
         header = "码哨 CodeSentinel · Java / Spring 只读代码审查",
         synopsisHeading = "用法  ", optionListHeading = "%n选项%n", commandListHeading = "%n命令%n",
         footer = "%n运行 codesentinel review --help 查看范围与输出选项。",
@@ -54,7 +54,7 @@ public final class CodeSentinel implements Runnable {
                         case CommandLine.MaxValuesExceededException duplicate ->
                                 "--staged、--base、--commit 只能指定一次";
                         case CommandLine.UnmatchedArgumentException unknown when args.length > 0
-                                && Set.of("scan", "init", "report").contains(args[0]) ->
+                                && Set.of("scan", "init").contains(args[0]) ->
                                 args[0] + " 命令尚未实现";
                         case CommandLine.UnmatchedArgumentException unknown -> "无法识别命令或选项";
                         default -> error.getMessage();
