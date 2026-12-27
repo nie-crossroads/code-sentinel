@@ -23,6 +23,7 @@ public final class ReviewSession {
     private Finding pending;
     private int calls;
     private boolean inFlight;
+    private String phase;
     private boolean split;
     private boolean finished;
     private String failure;
@@ -49,7 +50,7 @@ public final class ReviewSession {
     public synchronized boolean canRecheck() {
         return remainingRequests() >= 2 && budget.stopped() == null && remaining() > 0;
     }
-    long remaining() { return deadline - clock.getAsLong(); }
+    public long remaining() { return deadline - clock.getAsLong(); }
 
     private void checkOpen() {
         if (remaining() <= 0) timeout();
@@ -57,6 +58,14 @@ public final class ReviewSession {
     }
 
     public synchronized void beginRequest() {
+        beginRequest("review");
+    }
+
+    public synchronized void beginRequest(String phase) {
+        beginRequest(phase, 4096);
+    }
+
+    public synchronized void beginRequest(String phase, int fallbackCharge) {
         checkOpen();
         if (inFlight) throw new IllegalStateException("本组已有在途请求");
         if (calls >= group.budget().maxRounds()) {
@@ -64,18 +73,19 @@ public final class ReviewSession {
             throw new IllegalStateException(failure);
         }
         try {
-            budget.begin();
+            budget.begin(group.id(), phase, fallbackCharge);
         } catch (IllegalStateException stopped) {
             fail(budget.stopped());
             throw stopped;
         }
+        this.phase = phase;
         inFlight = true;
         calls++;
     }
 
     public synchronized void endRequest(Integer tokens, int fallbackCharge) {
         if (!inFlight) throw new IllegalStateException("本组没有在途请求");
-        budget.end(tokens, fallbackCharge);
+        budget.end(group.id(), phase, tokens, fallbackCharge);
         inFlight = false;
     }
 
@@ -89,10 +99,15 @@ public final class ReviewSession {
         trace("rule", "已核验");
     }
 
+    public synchronized Finding validate(Proposal proposal) {
+        checkOpen();
+        return verifier.verify(proposal, Finding.Source.MODEL);
+    }
+
     public synchronized Finding submit(Proposal proposal) {
         checkOpen();
         if (pending != null) throw new IllegalArgumentException("请先复核上一条候选");
-        pending = verifier.verify(proposal, Finding.Source.MODEL);
+        pending = validate(proposal);
         return pending;
     }
 

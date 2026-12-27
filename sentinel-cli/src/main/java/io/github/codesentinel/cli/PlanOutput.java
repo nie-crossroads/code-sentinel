@@ -20,6 +20,25 @@ record PlanOutput(ReviewPlan plan, String configurationError) {
         return plan.request().scope() == ReviewRequest.Scope.STAGED;
     }
 
+    private boolean estimate() {
+        return plan.request().preview() && plan.request().scope() == ReviewRequest.Scope.FULL;
+    }
+
+    /** 只估算带行号的首遍目标文本。中文按每字符一个、ASCII 按每三个字符一个粗估。 */
+    private long targetTokens() {
+        long units = 0;
+        for (var file : plan.snapshot().changes()) {
+            if (file.selection() != INCLUDED) continue;
+            var source = plan.snapshot().reader().readFile(file.path(), file.side()).orElseThrow();
+            for (int i = 0; i < source.length(); i++) {
+                char ch = source.charAt(i);
+                units += ch < 128 ? 1 : 3;
+            }
+            units += 6L * file.hunks().stream().mapToInt(ReviewSnapshot.Hunk::newCount).sum();
+        }
+        return (units + 2) / 3;
+    }
+
     private String status() {
         if (plan.failed()) return "failed";
         if (plan.empty()) return "empty";
@@ -49,6 +68,10 @@ record PlanOutput(ReviewPlan plan, String configurationError) {
                 .append("\n快照  ").append(snapshot.id()).append('\n')
                 .append("候选 ").append(snapshot.changes().size()).append("  纳入 ").append(plan.count(INCLUDED))
                 .append("  跳过 ").append(plan.count(SKIPPED)).append("  失败 ").append(plan.count(FAILED)).append('\n');
+        if (estimate()) {
+            text.append("首遍目标源码粗估 ").append(targetTokens()).append(" Token，整轮停调阈值 ")
+                    .append(plan.request().budget().maxTokens()).append("。未计提示、关联证据、复核、输出与重试。\n");
+        }
         for (var file : snapshot.changes()) {
             text.append(switch (file.selection()) {
                 case INCLUDED -> "[纳入] ";
@@ -89,6 +112,10 @@ record PlanOutput(ReviewPlan plan, String configurationError) {
             json.writeStringProperty("target", snapshot.target());
             json.writeStringProperty("snapshotId", snapshot.id());
             json.writeBooleanProperty("preview", plan.request().preview());
+            if (estimate()) {
+                json.writeNumberProperty("estimatedTargetTokens", targetTokens());
+                json.writeNumberProperty("maxTokens", plan.request().budget().maxTokens());
+            }
             json.writeStringProperty("status", status());
             if (plan.empty()) json.writeStringProperty("recommendation", "none");
             else if (plan.failed() || !plan.request().preview()) json.writeStringProperty("recommendation", "incomplete");

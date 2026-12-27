@@ -76,6 +76,15 @@ final class ReviewCommand implements Callable<Integer> {
     @Option(names = "--allow-cloud", description = "授权向本机配置的模型发送目标源码、相关路径和上下文，全量模式包含完整 Java 源码")
     private boolean allowCloud;
 
+    @Option(names = "--resume", description = "恢复相同工作区、快照、模型和配置的全量审查，仍需 --allow-cloud")
+    private boolean resume;
+
+    @Option(names = "--no-checkpoint", description = "全量审查不读写本机断点")
+    private boolean noCheckpoint;
+
+    @Option(names = "--mapper-xml", description = "全量本地关联 Mapper XML。配合 --allow-cloud 将发送 SQL 结构摘要")
+    private boolean mapperXml;
+
     @Option(names = "--concurrency", description = "并发组数，默认 4")
     private int concurrency = 4;
 
@@ -112,7 +121,7 @@ final class ReviewCommand implements Callable<Integer> {
         }
         long start = System.nanoTime();
         try {
-            var local = new GitSnapshotProvider(Path.of(".")).captureLocal(request, !preview && !evidence);
+            var local = new GitSnapshotProvider(Path.of("."), mapperXml).captureLocal(request, !preview && !evidence);
             var snapshot = local.snapshot();
             if (!preview && !evidence) {
                 ReportOptions options;
@@ -175,10 +184,10 @@ final class ReviewCommand implements Callable<Integer> {
         var formats = plan.request().formats();
         boolean json = formats.equals(Set.of(Format.JSON));
         var command = spec.commandLine();
-        var out = command.getOut();
         var err = command.getErr();
         String model = "offline";
         String provider = "offline";
+        String endpoint = "offline";
         var selected = reviewer;
         if (selected == null && plan.count(Selection.INCLUDED) > 0) {
             if (!allowCloud) return unavailable(plan, json, null);
@@ -202,13 +211,43 @@ final class ReviewCommand implements Callable<Integer> {
                 var base = java.net.URI.create(config.baseUrl());
                 selected = ApplicationWiring.cloud(base, model, key, plan.request().budget().timeoutPerGroup());
                 provider = base.getHost();
+                endpoint = base.toString();
             } catch (IllegalArgumentException invalid) {
                 return unavailable(plan, json, "请检查模型的 HTTPS 基础地址、模型名和密钥配置。");
             }
             err.printf("正在审查 %s，向 %s 的 %s 发送%s。%n", PlanOutput.lower(plan.request().scope()), provider, model,
+                    mapperXml ? "全部纳入的 Java 源码及 Mapper SQL 结构摘要" :
                     plan.request().scope() == Scope.FULL ? "全部纳入的 Java 源码和相关上下文" : "目标和相关上下文的路径、符号及源码片段");
         }
-        var run = new ReviewEngine(new JavaCodeAnalyzer(), selected).review(plan);
+        boolean record = !noCheckpoint && plan.request().scope() == Scope.FULL && plan.count(Selection.INCLUDED) > 0;
+        if (resume && !record) return unavailable(plan, json, "当前无可恢复的全量目标。");
+        var info = metadata(plan.request(), "", local.branch(), provider, model, start);
+        try (var store = record ? new CheckpointStore(Path.of(System.getProperty("user.home")), local.root(),
+                CheckpointStore.identity(plan, info, endpoint, local.settings(), mapperXml), resume) : null) {
+            var run = new ReviewEngine(new JavaCodeAnalyzer(), selected).review(plan, store);
+            int code = deliver(plan, local, threshold, start, provider, model, run);
+            if ("断点写入失败".equals(run.usage().stopReason())) {
+                err.println("断点写入失败，已停止新请求。上一次有效断点可能滞后，请先核对报告和剩余预算。");
+                return 2;
+            }
+            if (store != null && code != 2) store.clear();
+            if (store != null && code == 2) err.println("已保留本机断点。使用相同参数追加 --resume 可续扫，累计用量沿用原预算。");
+            return code;
+        } catch (IllegalArgumentException invalid) {
+            if (!resume) throw invalid;
+            return unavailable(plan, json, "断点无效或快照、模型、审查配置已变化，请去掉 --resume 重新审查。");
+        } catch (IOException | java.io.UncheckedIOException | SecurityException failure) {
+            err.println("断点读写失败，请检查用户目录权限、可用空间或并发任务。新任务可用 --no-checkpoint 禁用断点。");
+            return 2;
+        }
+    }
+
+    private int deliver(ReviewPlan plan, GitSnapshotProvider.Local local, ReviewReport.FailOn threshold, long start,
+                        String provider, String model, ReviewRun run) {
+        var formats = plan.request().formats();
+        boolean json = formats.equals(Set.of(Format.JSON));
+        var out = spec.commandLine().getOut();
+        var err = spec.commandLine().getErr();
         var document = ReportDocument.from(run, plan.snapshot(), metadata(plan.request(), java.util.Objects.toString(local.root().getFileName(), "/"),
                 local.branch(), provider, model, start), threshold);
         if (json) out.println(new JsonWriter().render(document));
@@ -272,6 +311,11 @@ final class ReviewCommand implements Callable<Integer> {
         } else if (range != null && range.full) {
             scope = Scope.FULL;
         }
+        if (mapperXml && scope != Scope.FULL) throw new IllegalArgumentException("--mapper-xml 仅支持 --full");
+        if ((resume || noCheckpoint) && (scope != Scope.FULL || evidence || preview || resume && noCheckpoint)) {
+            throw new IllegalArgumentException("--resume 和 --no-checkpoint 互斥，仅用于 --full 正式审查");
+        }
+        if (resume && !allowCloud) throw new IllegalArgumentException("--resume 仍需显式指定 --allow-cloud");
         if (failOn != null) ReportOptions.threshold(failOn);
         var formats = ReportOptions.formats(format == null ? "console,html,json" : format);
         return new ReviewRequest(scope, base, target, preview, open, formats, Set.of("java", "springTransaction"),

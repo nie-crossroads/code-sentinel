@@ -18,19 +18,22 @@ import static io.github.codesentinel.core.model.ReviewSnapshot.Side;
 final class SnapshotFileReader implements ReviewSnapshot.Reader {
     private final Map<String, String> oldFiles;
     private final Map<String, String> newFiles;
+    private final Map<String, String> mapperXml;
 
-    private SnapshotFileReader(Map<String, String> oldFiles, Map<String, String> newFiles) {
+    private SnapshotFileReader(Map<String, String> oldFiles, Map<String, String> newFiles, Map<String, String> mapperXml) {
         this.oldFiles = Map.copyOf(oldFiles);
         this.newFiles = Map.copyOf(newFiles);
+        this.mapperXml = Map.copyOf(mapperXml);
     }
 
     static ReviewSnapshot freeze(String head, boolean workspace, Map<String, FrozenFile> before,
-                                 Map<String, FrozenFile> after) {
+                                 Map<String, FrozenFile> after, Map<String, FrozenFile> mapperXml) {
         String target = workspace ? "workspace" : "index";
         MessageDigest digest = FrozenFile.digest();
         update(digest, head, target);
         var oldText = freezeSide(digest, "old", before);
         var newText = freezeSide(digest, "new", after);
+        var xml = mapperXml == null ? Map.<String, String>of() : freezeSide(digest, "mapper-xml", mapperXml);
         List<ReviewSnapshot.Change> changes = DiffParser.compare(before, after, workspace);
         for (var change : changes) {
             if (change.selection() != INCLUDED) {
@@ -39,7 +42,7 @@ final class SnapshotFileReader implements ReviewSnapshot.Reader {
             }
         }
         return new ReviewSnapshot(HexFormat.of().formatHex(digest.digest()), head, target, changes,
-                new SnapshotFileReader(oldText, newText));
+                new SnapshotFileReader(oldText, newText, xml));
     }
 
     private static Map<String, String> freezeSide(MessageDigest digest, String side, Map<String, FrozenFile> files) {
@@ -57,6 +60,11 @@ final class SnapshotFileReader implements ReviewSnapshot.Reader {
             digest.update(field.getBytes(StandardCharsets.UTF_8));
             digest.update((byte) 0);
         }
+    }
+
+    @Override
+    public Map<String, String> mapperXml() {
+        return mapperXml;
     }
 
     @Override

@@ -104,6 +104,35 @@ class SpringAiGroupReviewerTest {
     }
 
     @Test
+    void temporaryFaultDoesNotConsumeTheCorrectionAndBothRetriesAreCharged() {
+        var run = run(p -> switch (calls.get()) {
+            case 1 -> throw OpenAiChatModel.httpFailure(503, "");
+            case 2 -> tool("submitFinding", "{");
+            case 3 -> tool("submitFinding", SUBMIT);
+            default -> tool("resolveFinding", """
+                    {"assessment":"violated","decision":"confirm","reason":"重复请求未检查","next":"finish"}
+                    """);
+        });
+        assertEquals(ReviewReport.Status.COMPLETE, run.report().status(), run.groups().toString());
+        assertEquals(4, run.usage().requests());
+        assertEquals(2, run.usage().phases().get("retry").requests());
+        assertEquals(1, run.usage().phases().get("verify").requests());
+        assertEquals(1, run.report().findings().size());
+    }
+
+    @Test
+    void retriesAreBoundedAndCannotOverrideServerWait() {
+        var run = run(p -> { throw OpenAiChatModel.httpFailure(429, "0"); });
+        assertEquals(3, run.usage().requests());
+        assertTrue(run.groups().toString().contains("退避 150 ms"));
+        assertTrue(run.groups().toString().contains("退避 300 ms"));
+        assertEquals(ReviewReport.Status.FAILED, run.report().status());
+        var deferred = run(p -> { throw OpenAiChatModel.httpFailure(503, "30"); });
+        assertEquals(1, deferred.usage().requests());
+        assertTrue(deferred.usage().stopReason().contains("等待时间"));
+    }
+
+    @Test
     void m01EnforcesGroupAndReturnsOnlyRequestedLines() {
         var responses = new ArrayList<String>();
         var run = run((Prompt p) -> {

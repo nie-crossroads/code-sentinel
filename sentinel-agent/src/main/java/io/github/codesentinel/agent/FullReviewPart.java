@@ -102,7 +102,12 @@ record FullReviewPart(List<Source> targets) {
     }
 
     String input(ReviewSession session, List<CodeEvidence> hints) {
+        return input(session, hints, List.of());
+    }
+
+    String input(ReviewSession session, List<CodeEvidence> hints, List<CandidateReview> reviews) {
         var sources = new ArrayList<Object>();
+        var retained = relatedMethods(session, reviews);
         for (var source : targets) {
             var facts = hints.stream().filter(e -> e.path().equals(source.path()) && source.contains(e.startLine()))
                     .map(e -> List.of(e.startLine(), e.kind(), e.reason(), e.detail().length() > 160 ? "" : e.detail()))
@@ -111,7 +116,8 @@ record FullReviewPart(List<Source> targets) {
             entry.put("file", sources.size() + 1);
             entry.put("path", source.path());
             entry.put("totalLines", source.total());
-            entry.put("source", source.numbered());
+            entry.put("source", reviews.isEmpty() ? source.numbered()
+                    : excerpts(source, session, hints, reviews, retained));
             if (!facts.isEmpty()) entry.put("hints", facts);
             sources.add(entry);
         }
@@ -121,6 +127,59 @@ record FullReviewPart(List<Source> targets) {
         var related = related(session);
         if (!related.isEmpty()) payload.put("relatedSources", related);
         return ToolSpec.JSON.writeValueAsString(payload);
+    }
+
+    // 仅复核时省略无关方法体。保留候选所在方法、直接调用方和被调用方，完整保留关联源码与线索。
+    private static Set<String> relatedMethods(ReviewSession session, List<CandidateReview> reviews) {
+        if (reviews.isEmpty()) return Set.of();
+        var roots = new HashSet<String>();
+        var evidence = session.analysis().evidence();
+        for (var e : evidence) {
+            if (e.side() != NEW || e.kind() != CodeEvidence.Kind.METHOD || e.symbol() == null) continue;
+            for (var review : reviews) {
+                var p = review.proposal();
+                if (p.candidate().path().equals(e.path()) && p.line() >= e.startLine() && p.line() <= e.endLine())
+                    roots.add(e.symbol());
+            }
+        }
+        var retained = new HashSet<>(roots);
+        for (var e : evidence) {
+            if (e.side() != NEW || e.kind() != CodeEvidence.Kind.CALL || e.caller() == null || e.symbol() == null)
+                continue;
+            if (roots.contains(e.caller())) retained.add(e.symbol());
+            if (roots.contains(e.symbol())) retained.add(e.caller());
+        }
+        return retained;
+    }
+
+    private static String excerpts(Source source, ReviewSession session, List<CodeEvidence> hints,
+                                   List<CandidateReview> reviews, Set<String> retained) {
+        if (retained.isEmpty()) return source.numbered();
+        var omit = new BitSet();
+        var keep = new BitSet();
+        for (var e : session.analysis().evidence()) {
+            if (e.side() != NEW || !source.path().equals(e.path()) || e.kind() != CodeEvidence.Kind.METHOD
+                    || e.endLine() < source.first() || e.startLine() > source.first() + source.lines().size() - 1)
+                continue;
+            int start = Math.max(e.startLine(), source.first());
+            int end = Math.min(e.endLine(), source.first() + source.lines().size() - 1);
+            if (e.symbol() == null || retained.contains(e.symbol()) || start != e.startLine() || end != e.endLine())
+                keep.set(start, end + 1);
+            else if (end - start > 3) omit.set(start + 1, end);
+        }
+        for (var review : reviews) {
+            var p = review.proposal();
+            if (source.path().equals(p.candidate().path())) keep.set(p.line());
+        }
+        for (var hint : hints) if (source.path().equals(hint.path())) keep.set(hint.startLine());
+        omit.andNot(keep);
+        var out = new StringBuilder();
+        for (int i = 0; i < source.lines().size(); i++) {
+            int line = source.first() + i;
+            if (!omit.get(line)) out.append(line).append('|').append(source.lines().get(i)).append('\n');
+            else if (!omit.get(line - 1)) out.append("…省略方法体…\n");
+        }
+        return out.toString();
     }
 
     // 优先给出实际被调方法。只取授权上下文内能完整放下的方法或小文件。

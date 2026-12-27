@@ -46,4 +46,27 @@ class OpenAiChatModelTest {
         assertThrows(IllegalArgumentException.class, () ->
                 new OpenAiChatModel(URI.create(base), "test", "fixture", Duration.ofSeconds(1)));
     }
+
+    @Test
+    void retriesOnlyTemporaryFailuresWithoutLeakingProviderDiagnostics() {
+        for (int status : List.of(400, 401, 403, 404, 501, 505))
+            assertEquals(ModelFailure.Kind.PERMANENT, OpenAiChatModel.httpFailure(status, "1").kind());
+        for (int status : List.of(429, 500, 502, 503, 504)) {
+            var failure = OpenAiChatModel.httpFailure(status, "2");
+            assertEquals(ModelFailure.Kind.TEMPORARY, failure.kind());
+            assertEquals(2000, failure.retryAfterMillis());
+        }
+        assertEquals(Long.MAX_VALUE, OpenAiChatModel.httpFailure(429, "9".repeat(30)).retryAfterMillis());
+        assertEquals(0, OpenAiChatModel.httpFailure(429, "invalid").retryAfterMillis());
+        for (var network : List.of(new java.net.UnknownHostException(), new java.net.ConnectException(),
+                new javax.net.ssl.SSLException("SECRET"), new java.io.IOException("SECRET"))) {
+            var failure = OpenAiChatModel.networkFailure(network);
+            assertEquals(ModelFailure.Kind.PERMANENT, failure.kind());
+            assertFalse(failure.getMessage().contains("SECRET"));
+        }
+        assertEquals(ModelFailure.Kind.TEMPORARY,
+                OpenAiChatModel.networkFailure(new java.io.IOException(new java.io.EOFException())).kind());
+        assertEquals(ModelFailure.Kind.TEMPORARY,
+                OpenAiChatModel.networkFailure(new java.net.http.HttpTimeoutException("timeout")).kind());
+    }
 }

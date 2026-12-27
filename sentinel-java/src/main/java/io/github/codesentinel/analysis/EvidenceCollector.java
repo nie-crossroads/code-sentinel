@@ -7,6 +7,9 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import io.github.codesentinel.analysis.parser.SourceUnit;
 import io.github.codesentinel.analysis.rules.DataEvidence;
+import io.github.codesentinel.analysis.rules.CounterSync;
+import io.github.codesentinel.analysis.rules.IdCollision;
+import io.github.codesentinel.analysis.rules.MapperStatements;
 import io.github.codesentinel.analysis.rules.AddressTruncation;
 import io.github.codesentinel.analysis.rules.UpdateBinding;
 import io.github.codesentinel.analysis.rules.ArithmeticEvidence;
@@ -17,6 +20,7 @@ import io.github.codesentinel.analysis.rules.SemaphoreEvidence;
 import io.github.codesentinel.analysis.rules.AssertionEvidence;
 import io.github.codesentinel.analysis.rules.EmptyMatch;
 import io.github.codesentinel.analysis.spring.TransactionEvidence;
+import io.github.codesentinel.analysis.spring.ValidationGroups;
 import io.github.codesentinel.analysis.spring.TransactionDeletion;
 import io.github.codesentinel.analysis.symbol.SnapshotSymbols;
 import io.github.codesentinel.core.model.CodeAnalysis.Link;
@@ -32,10 +36,12 @@ final class EvidenceCollector {
     private final SnapshotSymbols index;
     private final Set<Link> links;
     private final TransactionDeletion deletion = new TransactionDeletion();
+    private final MapperStatements statements;
 
-    EvidenceCollector(SnapshotSymbols index, Set<Link> links) {
+    EvidenceCollector(SnapshotSymbols index, Set<Link> links, MapperStatements statements) {
         this.index = index;
         this.links = links;
+        this.statements = statements;
     }
 
     List<CodeEvidence> scan(SourceUnit file) {
@@ -59,6 +65,9 @@ final class EvidenceCollector {
                         name == null ? Reason.MISSING_DEPENDENCY : Reason.NONE,
                         name == null ? "参数类型或声明无法唯一解析" : "方法声明"));
                 if (method instanceof MethodDeclaration declaration) {
+                    statements.inspect(file, declaration, declaration, name, null, result);
+                    ValidationGroups.inspect(file, declaration, name, index, links, result);
+                    IdCollision.inspect(file, declaration, name, index, result);
                     TransactionEvidence.entry(file, declaration, name, result, index);
                     AssertionEvidence.collect(file, declaration, name, result);
                     if (name != null) {
@@ -71,7 +80,7 @@ final class EvidenceCollector {
                 if (owner != null) result.add(file.evidence(variable, Kind.FIELD, owner + "." + variable.getNameAsString(),
                         null, Reason.NONE, "字段声明"));
             } else if (node instanceof AnnotationExpr annotation) {
-                String owner = index.name(annotation.getParentNode().orElse(null));
+                String owner = annotationOwner(annotation);
                 result.add(file.evidence(annotation, Kind.ANNOTATION, owner, null,
                         owner == null ? Reason.UNRESOLVED : Reason.NONE, "源码注解 @" + annotation.getNameAsString()));
             } else if (node instanceof MethodCallExpr call) {
@@ -90,6 +99,7 @@ final class EvidenceCollector {
                 }
             }
         }
+        CounterSync.collect(file, index, result);
         MonitorEvidence.collect(file, index, result);
         SemaphoreEvidence.collect(file, index, result);
         result.addAll(file.edits(result));
@@ -123,6 +133,20 @@ final class EvidenceCollector {
         }
     }
 
+    // 字段与形参本身不在类型/方法索引中。关联到实际声明，不能把注解解析成外部依赖。
+    private String annotationOwner(AnnotationExpr annotation) {
+        var declaration = annotation.getParentNode().orElse(null);
+        if (declaration instanceof FieldDeclaration field && field.getVariables().size() == 1) {
+            String owner = index.name(field.getParentNode().orElse(null));
+            return owner == null ? null : owner + "." + field.getVariable(0).getNameAsString();
+        }
+        if (declaration instanceof Parameter parameter) {
+            String owner = index.name(parameter.getParentNode().orElse(null));
+            return owner == null ? null : owner + "#" + parameter.getNameAsString();
+        }
+        return index.name(declaration);
+    }
+
     private void invocation(SourceUnit file, MethodCallExpr call, List<CodeEvidence> result) {
         String caller = index.enclosingMethod(call);
         var resolved = index.resolve(call);
@@ -143,6 +167,9 @@ final class EvidenceCollector {
             links.add(new Link(file.path(), target.file().path(), test ? Relation.TEST : Relation.CALL));
         }
         result.add(file.evidence(call, Kind.CALL, symbol, caller, reason, detail));
+        if (target != null && target.node() instanceof MethodDeclaration method) {
+            statements.inspect(file, call, method, symbol, caller, result);
+        }
         TransactionEvidence.inspect(file, call, caller, symbol, target, result, index);
         deletion.inspect(file, call, caller, symbol, target, index, result);
         DataEvidence.inspect(file, call, caller, symbol, target, result);

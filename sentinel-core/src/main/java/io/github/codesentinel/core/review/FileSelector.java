@@ -17,6 +17,20 @@ public final class FileSelector {
 
     /** 返回内置排除原因。通过路径筛选后仍须校验文件类型、大小和内容编码。 */
     public static String exclusion(String path) {
+        String reason = excludedPath(path);
+        if (reason != null) return reason;
+        return path.toLowerCase(Locale.ROOT).endsWith(".java") ? null : "非 Java 源文件";
+    }
+
+    /** 可选上下文仍须先排除敏感路径和生成目录。不能用它扩大目标范围。 */
+    public static boolean mapperXml(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".xml") && excludedPath(path) == null
+                && (lower.endsWith("mapper.xml") || ("/" + lower).contains("/mapper/")
+                || ("/" + lower).contains("/mappers/"));
+    }
+
+    private static String excludedPath(String path) {
         String lower = path.toLowerCase(Locale.ROOT);
         for (String part : lower.split("/", -1)) {
             if (PRIVATE.contains(part) || part.equals(".env") || part.startsWith(".env.")
@@ -27,7 +41,6 @@ public final class FileSelector {
             if (OUTPUT.contains(part)) return "生成物或工具输出目录";
         }
         if (BINARY.contains(extension(lower))) return "二进制文件";
-        if (!lower.endsWith(".java")) return "非 Java 源文件";
         return null;
     }
 

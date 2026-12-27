@@ -24,15 +24,25 @@ public final class GitSnapshotProvider implements SnapshotProvider {
     private final Path directory;
     private final Consumer<String> onRead;
     private final Runnable beforeCheck;
+    private final boolean includeMapperXml;
 
     public GitSnapshotProvider(Path directory) {
-        this(directory, path -> {}, () -> {});
+        this(directory, false);
+    }
+
+    public GitSnapshotProvider(Path directory, boolean includeMapperXml) {
+        this(directory, path -> {}, () -> {}, includeMapperXml);
     }
 
     GitSnapshotProvider(Path directory, Consumer<String> onRead, Runnable beforeCheck) {
+        this(directory, onRead, beforeCheck, false);
+    }
+
+    GitSnapshotProvider(Path directory, Consumer<String> onRead, Runnable beforeCheck, boolean includeMapperXml) {
         this.directory = directory;
         this.onRead = onRead;
         this.beforeCheck = beforeCheck;
+        this.includeMapperXml = includeMapperXml;
     }
 
     @Override
@@ -48,6 +58,7 @@ public final class GitSnapshotProvider implements SnapshotProvider {
 
     public Local captureLocal(ReviewRequest request, boolean readSettings) throws IOException {
         boolean full = request.scope() == FULL;
+        if (includeMapperXml && !full) throw new IllegalArgumentException("只有全量工作区审查支持 Mapper XML");
         if (request.scope() != STAGED && request.scope() != WORKSPACE && !full) {
             throw new IllegalArgumentException("仅支持暂存区、工作区变更和全量工作区快照");
         }
@@ -58,7 +69,7 @@ public final class GitSnapshotProvider implements SnapshotProvider {
                 var inventory = GitInventory.scan(git, workspace);
                 // 全量只使用磁盘最终版本，避免读取旧侧或让历史正文占用快照预算。
                 var base = full ? Map.<String, GitInventory.Entry>of() : inventory.baseline(git);
-                var stamps = workspace ? WorkspaceFiles.inspect(git.root(), inventory, full)
+                var stamps = workspace ? WorkspaceFiles.inspect(git.root(), inventory, full, includeMapperXml)
                         : Map.<String, WorkspaceFiles.Stamp>of();
                 var budget = new FrozenFile.Budget();
                 var ids = new LinkedHashSet<String>();
@@ -69,17 +80,40 @@ public final class GitSnapshotProvider implements SnapshotProvider {
                 var newFiles = workspace ? workspace(git.root(), inventory, stamps, budget)
                         : objects(inventory.index(), blobs);
                 if (full) newFiles.keySet().removeIf(path -> !WorkspaceFiles.javaSource(path));
+                var xml = includeMapperXml ? mapperFiles(git.root(), inventory, stamps, budget) : null;
                 String config = readSettings ? settings(git, inventory, workspace, stamps) : null;
                 beforeCheck.run();
-                if (workspace && !stamps.equals(WorkspaceFiles.inspect(git.root(), inventory, full))) continue;
+                if (workspace && !stamps.equals(WorkspaceFiles.inspect(git.root(), inventory, full, includeMapperXml))) continue;
                 if (!inventory.equals(GitInventory.scan(git, workspace))) continue;
                 return new Local(git.root(), inventory.branch(),
-                        SnapshotFileReader.freeze(full ? GitInventory.EMPTY : inventory.head(), workspace, oldFiles, newFiles), config);
+                        SnapshotFileReader.freeze(full ? GitInventory.EMPTY : inventory.head(), workspace, oldFiles, newFiles, xml), config);
             }
         } catch (IllegalArgumentException e) {
             throw new IOException("快照包含无效路径或无法识别的 Git 元数据", e);
         }
         throw new IOException("采集期间 HEAD、索引或工作区持续变化，已尝试 " + ATTEMPTS + " 次，请稍后重试");
+    }
+
+    // Java 优先。不能以不完整的 XML 集合作唯一映射判断，超限或读取失败时明确拒绝本次选项。
+    private Map<String, FrozenFile> mapperFiles(Path root, GitInventory inventory,
+            Map<String, WorkspaceFiles.Stamp> stamps, FrozenFile.Budget budget) throws IOException {
+        var files = new TreeMap<String, FrozenFile>();
+        for (var item : stamps.entrySet()) {
+            var path = item.getKey();
+            var stamp = item.getValue();
+            if (!FileSelector.mapperXml(path)) continue;
+            var entry = inventory.index().get(path);
+            if (entry != null && !entry.regular() || stamp.type() == WorkspaceFiles.Type.LINK
+                    || stamp.type() == WorkspaceFiles.Type.SPECIAL) continue;
+            if (stamp.type() != WorkspaceFiles.Type.REGULAR || budget.reserve(stamp.size()) != null) {
+                throw new IOException("Mapper XML 无法读取或超过快照大小限制");
+            }
+            onRead.accept(path);
+            var file = FrozenFile.decode(WorkspaceFiles.read(root, path, stamp));
+            if (file.text() == null) throw new IOException("Mapper XML 需要 UTF-8 文本");
+            files.put(path, file);
+        }
+        return files;
     }
 
     // 共享偏好与目标在同一轮冻结，配置正文不进入源文件读取器和模型工具。

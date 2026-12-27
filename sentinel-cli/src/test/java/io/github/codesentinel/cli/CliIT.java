@@ -43,6 +43,9 @@ class CliIT {
             S01 | review --help                    | 0 | --staged
             S01 | review --help                    | 0 | --full
             S02 | review --full --staged           | 2 | 互斥
+            S02 | review --full --resume           | 2 | --allow-cloud
+            S02 | review --full --resume --preview | 2 | --resume
+            S02 | review --mapper-xml              | 2 | --full
             S02 | review --full --commit abc       | 2 | 互斥
             S02 | review --staged --base main      | 2 | 互斥
             S02 | review --commit abc123 --staged  | 2 | 互斥
@@ -176,6 +179,8 @@ class CliIT {
         var review = json(repo, 2, "--staged");
         var workspace = json(repo, 0, "--preview");
         var full = json(repo, 0, "--full", "--preview");
+        assertTrue(full.get("estimatedTargetTokens").asLong() > 0);
+        assertEquals(200000, full.get("maxTokens").asLong());
         assertEquals("full", full.get("scope").asString());
         assertEquals(2, full.at("/summary/included").asInt());
         assertFalse(full.toString().contains("WORKTREE_ONLY"));

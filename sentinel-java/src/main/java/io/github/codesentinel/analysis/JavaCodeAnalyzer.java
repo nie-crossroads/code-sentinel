@@ -5,6 +5,7 @@ import com.github.javaparser.ParserConfiguration;
 import io.github.codesentinel.analysis.parser.SourceUnit;
 import io.github.codesentinel.analysis.rules.DecimalRounding;
 import io.github.codesentinel.analysis.rules.ArithmeticEvidence;
+import io.github.codesentinel.analysis.rules.MapperStatements;
 import io.github.codesentinel.analysis.symbol.SnapshotSymbols;
 import io.github.codesentinel.core.model.CodeAnalysis;
 import io.github.codesentinel.core.model.CodeEvidence;
@@ -23,7 +24,7 @@ import io.github.codesentinel.core.model.ReviewSnapshot.Side;
 
 /** 一轮分析只接受内存快照。新旧侧分别建索引，避免已删除的类型参与新侧解析。 */
 public final class JavaCodeAnalyzer implements CodeAnalyzer {
-    public static final String RULES_VERSION = "v14";
+    public static final String RULES_VERSION = "v16";
     private static final int MAX_FILE_CHARS = 256 * 1024;
     private static final int MAX_SIDE_CHARS = 4 * 1024 * 1024;
     private static final int MAX_FILES = 1024;
@@ -92,14 +93,15 @@ public final class JavaCodeAnalyzer implements CodeAnalyzer {
                 if (change != null) fallback(snapshot.id(), path, side, source, change, reason, evidence, failures);
             }
             var index = new SnapshotSymbols(files);
-            var collector = new EvidenceCollector(index, links);
+            var collector = new EvidenceCollector(index, links,
+                    new MapperStatements(side == Side.NEW ? snapshot.reader().mapperXml() : Map.of()));
             for (var file : files) {
                 var change = targets.get(file.path());
                 try {
                     var items = collector.scan(file);
                     evidence.addAll(items);
                     if (change != null && (items.isEmpty() || !change.hunks().isEmpty()
-                            && items.stream().noneMatch(CodeEvidence::changed))) {
+                            && items.stream().noneMatch(e -> e.changed() && e.path().equals(file.path())))) {
                         fallback(snapshot.id(), file.path(), side, snapshot.reader().readFile(file.path(), side).orElseThrow(),
                                 change, Reason.UNRESOLVED, evidence, failures);
                     }

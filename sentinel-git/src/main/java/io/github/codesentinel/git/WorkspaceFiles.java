@@ -28,12 +28,13 @@ final class WorkspaceFiles {
         return path.toLowerCase(Locale.ROOT).endsWith(".java");
     }
 
-    static Map<String, Stamp> inspect(Path root, GitInventory inventory, boolean full) {
+    static Map<String, Stamp> inspect(Path root, GitInventory inventory, boolean full, boolean includeMapperXml) {
         var paths = new TreeSet<>(inventory.index().keySet());
         paths.addAll(inventory.untracked());
         var files = new TreeMap<String, Stamp>();
         for (String path : paths) {
-            if (full && !javaSource(path) && !path.equals("codesentinel.yml")) continue;
+            if (full && !javaSource(path) && !path.equals("codesentinel.yml")
+                    && !(includeMapperXml && FileSelector.mapperXml(path))) continue;
             Checks.path(path);
             var entry = inventory.index().get(path);
             if (entry != null && entry.skipWorktree()) continue;

@@ -171,6 +171,9 @@ function summary(){
   if(failures.length)get('gap').textContent=r.message+' '+failures.map(f=>f.path+'（'+f.reason+'）').join('、');
   get('policy').textContent=(r.policy.failOn==='none'?'未启用风险阻断。':'阻断阈值为 '+r.policy.failOn+'，'+(r.policy.blocked?'已触发。':'未触发。'))+'建议仅供参考，报告不会修改源码。';
   get('footer').textContent=r.status+' / '+r.recommendation+'　'+r.model+'　'+r.usage.requests+' 次请求　'+(r.tokens??'未知')+' Token';
+  const u=r.usage;
+  if(u.priorRequests||u.reusedGroups)get('footer').textContent+='　续扫复用 '+u.reusedGroups+' 组，历史请求 '+u.priorRequests+'，本轮新增 '+(u.requests-u.priorRequests);
+  for(const [phase,cost] of Object.entries(u.phases??{}))get('footer').textContent+='　'+phase+' '+cost.requests+' 次，已知 '+cost.knownTokens+' Token，用量未知 '+cost.unknownRequests+' 次';
   get('printSummary').textContent='高风险 '+r.risks.high+'　中风险 '+r.risks.medium+'　低风险 '+r.risks.low+'　'+get('footer').textContent;
   const meta=['运行 '+r.runId+'　'+r.createdAt,'快照 '+(r.snapshotId??'不可用')+'　基准 '+(r.base??'不可用'),
     '协议 '+r.schemaVersion+'　提示 '+r.promptVersion+'　规则 '+r.rulesVersion+'　'+r.parserVersion,

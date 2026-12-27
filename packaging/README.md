@@ -2,7 +2,7 @@
 
 面向 Java / Spring 的只读审查。当前提供 Windows 11 x64 便携包，需安装 JDK 25、支持 `git cat-file --batch-command` 的 Git 和可打开本地 HTML 的浏览器。已测 Git 2.56.1.windows.2 和 Chrome。无需 Maven、数据库或 Docker。
 
-本包使用增量提示 `v15`、全量提示 `v16-full` 和 Java 证据规则 `v14`。JAR 包含 `prompts/pro/` 下的六个现行模板。复核判定和工具决定冲突时，在原预算内重试，未解决的候选不能作为成功结果发布。重复行无法消歧时仅定位到文件。真实审查仍需逐次授权。
+本包使用增量提示 `v15`、全量提示 `v18-full` 和 Java 证据规则 `v16`。JAR 包含 `prompts/pro/` 下的六个现行模板。复核判定和工具决定冲突时，在原预算内重试，未解决的候选不能作为成功结果发布。重复行无法消歧时仅定位到文件。真实审查仍需逐次授权。
 
 可解析的金额表达式使用 JDK 运算对照，覆盖封顶取值、丢弃加法结果、差额向零舍入和有符号调价等情形。算术对照仍需结合业务输入范围。事务复核区分提交前后监听和显式回滚规则。若候选与同一方法中的已解析事实冲突，会要求重新核实，证据本身不会发布发现。
 
@@ -34,6 +34,8 @@ codesentinel review --help
 ## 审查和查看
 
 全量模式先运行 `codesentinel review --full --preview`。范围包括 Git 工作区中未改动的 Java 文件。只有获准向当前端点发送完整目标源码和关联上下文后，才运行 `codesentinel review --full --allow-cloud`。全量报告包含存量问题。多文件组遇到模型协议错误或轮数耗尽时可拆分补审一次，沿用整轮 Token 停调阈值，默认 200,000。预算不足会标明未完成文件。
+
+默认在用户主目录 `.codesentinel/checkpoints/` 暂存全量进度，包含路径和问题引文。中断后在原命令追加 `--resume`，按原配置复用同一快照的完成组。可调高总 Token 阈值，历史用量仍会累计。成功交付后清除断点。禁止存储时加 `--no-checkpoint`。全量附加 `--mapper-xml` 会在本地关联 MyBatis XML，与 `--allow-cloud` 同时使用会外发 SQL 结构摘要，须先确认相关授权。
 
 进入被审仓库，先运行 `codesentinel review --staged --preview` 核对范围。去掉 `--staged` 检查工作区。加 `--evidence` 代替 `--preview` 可离线查看含源码的证据。二者均不写入报告。空暂存区可用 `codesentinel review --staged` 生成空报告。
 

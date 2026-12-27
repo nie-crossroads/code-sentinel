@@ -102,6 +102,41 @@ class GitSnapshotProviderTest {
         return new GitSnapshotProvider(repo).capture(request(scope, true));
     }
 
+    @Test
+    void mapperContextIsOptInFrozenAndHiddenFromTargetsAndTools() throws Exception {
+        init("sha256");
+        baseline();
+        String path = "src/main/resources/mapper/items.xml";
+        write(path, "<mapper namespace='demo.Items'/>");
+        write("OtherMapper.xml", "<mapper namespace='demo.Other'/>");
+        write("ignored/IgnoredMapper.xml", "ignored");
+        write("target/BuildMapper.xml", "generated");
+        write("keys/SecretMapper.xml", "sensitive");
+        write("pom.xml", "non-mapper");
+        var reads = new ArrayList<String>();
+        var plain = new GitSnapshotProvider(repo, reads::add, () -> {}).capture(request(FULL, true));
+        assertTrue(plain.reader().mapperXml().isEmpty());
+        assertTrue(reads.stream().noneMatch(p -> p.endsWith(".xml")));
+        reads.clear();
+        var provider = new GitSnapshotProvider(repo, reads::add, () -> {}, true);
+        var full = provider.capture(request(FULL, true));
+        assertEquals(Set.of(FEE, HELPER, path, "OtherMapper.xml"), Set.copyOf(reads));
+        assertEquals(plain.changes(), full.changes());
+        assertNotEquals(plain.id(), full.id());
+        assertEquals(Set.of(FEE, HELPER), full.reader().paths(NEW));
+        assertEquals(Set.of(path, "OtherMapper.xml"), full.reader().mapperXml().keySet());
+        assertTrue(full.reader().readFile(path, NEW).isEmpty());
+        var group = new ReviewGroup("a", Set.of(FEE), Set.of(), Set.of("java"), request(FULL, true).budget());
+        assertTrue(full.readerFor(group).mapperXml().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> provider.capture(request(STAGED, true)));
+        write(path, "<mapper namespace='demo.Replaced'/>");
+        assertEquals("<mapper namespace='demo.Items'/>", full.reader().mapperXml().get(path));
+        assertNotEquals(full.id(), provider.capture(request(FULL, true)).id());
+        assertEquals(plain.id(), capture(FULL).id());
+        write(path, "x".repeat(1024 * 1024 + 1));
+        assertThrows(IOException.class, () -> provider.capture(request(FULL, true)));
+    }
+
     private String state() throws Exception {
         return git("status", "--short") + git("ls-files", "--stage") + git("show-ref")
                 + Files.readString(repo.resolve(FEE)) + Files.readString(repo.resolve(HELPER))

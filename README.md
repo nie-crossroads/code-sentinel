@@ -6,7 +6,7 @@
 
 本轮审查可靠性优化以 v15 收尾。[基础回归样本](evaluation/README.md)随仓库提供。新增评测集、独立运行器、评分脚本及交接材料暂留本机，目录说明见本机 `evaluation/docs/README.md`，剩余风险见 `evaluation/docs/Q01-handoff.md`。
 
-全量工作区审查现可用 `review --full`。运行时仅加载 [prompts/pro/](sentinel-agent/src/main/resources/prompts/pro/) 下的六个提示模板。报告中的 `promptVersion` 分别为增量 `v15` 和全量 `v16-full`，Java 证据规则为 `v14`。上面的 Q01 成绩仅适用于当时的增量评测。v1–v14 提示原文移至本机 `evaluation/archive/prompts/`，不随产品发布。
+全量工作区审查支持 `review --full`、断点续扫和批量复核。运行时加载 [prompts/pro/](sentinel-agent/src/main/resources/prompts/pro/) 下的六个提示模板。报告中的 `promptVersion` 分别为增量 `v15` 和全量 `v18-full`，Java 证据规则为 `v16`。上面的 Q01 成绩仅适用于当时的增量评测。v1–v14 提示原文移至本机 `evaluation/archive/prompts/`，不随产品发布。
 
 Windows 11 x64 用户可直接按[安装与排障指南](packaging/README.md)使用便携包。源码构建通过后，在项目根目录用 PowerShell 7 执行 `& .\packaging\New-Distribution.ps1`，在 `packaging/target/` 获取 ZIP 和 SHA-256 校验文件。发行包只包含启动器、可执行 JAR、安装说明、协议、许可证和校验清单。
 
@@ -65,13 +65,20 @@ $cli = (Resolve-Path .\codesentinel.cmd).Path
 ```powershell
 & $cli review --full --preview
 & $cli review --full --evidence --format json
+# 可选，仅在本地提取 MyBatis 关联证据
+& $cli review --full --evidence --mapper-xml --format json
 # 仅在已批准将纳入的 Java 源码全文和上下文发往配置端点后运行
 & $cli review --full --allow-cloud
+# 中断后沿用原参数，追加 --resume
+& $cli review --full --allow-cloud --resume
 ```
 
 - `--full` 与 `--staged`、`--base`、`--commit` 互斥。报告以空树为基准，包含存量问题。正式审查默认写入本地报告，使用 `--format console` 可只看终端输出。
 - 每组最多 4 个目标。先按关联和实际源码长度分组，同目录无关联的小文件可以合批。每片直接给出带原行号的源码和有限的关联证据。长文件逐片处理，全部分片明确结束才计入已审。单行超过分片上限或剩余轮数不足会标为失败。
-- 额外核对地址截断、更新影响行数被忽略、事务提交前删除外部文件。静态线索用于检查合法路径与已有保护，不能直接算作缺陷。解析范围限 Java，Mapper XML 和运行时配置不在全量审查中。
+- 核对地址截断、更新行数、事务副作用、秒级 ID 冲突和上游校验组。每批最多 4 条候选，按指纹去重后逐项复核。复核时可暂时省略无关方法体，证据不足时可恢复完整分片。
+- 默认只读取 Java 源码。全量附加 `--mapper-xml` 时，本地按 namespace 和语句编号关联 MyBatis 映射，XML 不计为目标。与 `--allow-cloud` 同用会发送 SQL 操作、字段名及过滤条件是否存在等结构摘要，需另获授权。动态片段和歧义保留未知，不发送 XML 原文。
+- 全量正式审查默认在用户主目录 `.codesentinel/checkpoints/` 保存进度，含问题引文和路径，按源码权限保管。每个工作区保留一个进度槽，重新开始会覆盖之前的进度。完成且成功交付后自动清除。即使仅输出终端也会临时保存断点，要求完全不保存断点时用 `--no-checkpoint`。
+- `--resume` 要求相同工作区、快照、分支、模型、审查配置及版本。显式授权后复用已完成组，失败组从组首重审。可调高 `--max-tokens`，历史用量仍计入累计阈值。待恢复文件缺失、损坏或配置不匹配时返回 2，不自动从头调用。预览中的 `estimatedTargetTokens` 仅粗估带行号的目标源码，未计提示、关联上下文、复核、输出和重试。
 - 单组耗尽轮数不会中止其他组。全量多文件组耗尽轮数或工具协议纠错次数时，在队尾按单文件补审一次。每个子组受同样的轮数和时间限制，与原组共享整轮 Token 预算。服务错误不会触发拆分。总预算耗尽、取消、不可重试的供应商故障或超时仍有在途调用时停止新请求。默认 200,000 Token 是停调阈值，大型项目可能提前停止。
 
 ## 查看 Java 证据
@@ -118,6 +125,7 @@ database:
 ```
 
 - 每组独立会话。默认并发 4 组，每组 120 秒、最多 16 次模型调用，包含复核和重试。整轮累计用量达到 200,000 Token 后停止新请求。在途请求仍可能计费，`usage` 单列停止时的在途数、后续返回的用量和未决数。供应商未给出用量时 `tokens` 为 `null`，按提示字符数加 4096 折算本次预算。
+- 暂时性网络或服务错误每组最多退避重试两次，与工具协议纠错分开计数。`usage.phases` 和 `groups[].phases` 按审查、复核、空结论复查及重试记录用量。续扫时 `usage.requests` 已含 `priorRequests`，不能再与上轮请求相加。`chargedTokens` 仅表示累计预算扣减。
 - 单个完整的小型新增文件在无关联上下文且不需要消歧时直接提供带行号的原文。其他变更继续按需查阅快照片段。候选必须来自本组目标的变更行，程序核对快照、原文、方法和行号，无法唯一定位时只标文件，`line` 为 `null`。同一问题合并来源。模型指令不能写文件或执行命令。
 - `complete` 默认返回 0，风险建议为 `hold`、`review` 或 `clear`。未完成返回 2，保留已核验问题，逐文件列出原因，结论为 `partial / incomplete` 或 `failed / incomplete`。
 

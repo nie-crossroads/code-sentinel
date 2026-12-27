@@ -207,6 +207,8 @@
         ],
         "properties": {
           "id": {"type":"string","minLength":1},
+          "reused": {"type":"boolean"},
+          "phases": {"$ref":"#/$defs/phases"},
           "requests": {"type":"integer","minimum":0},
           "reason": {
             "anyOf": [{"type":"string"},{"type":"null"}]
@@ -246,6 +248,10 @@
       "properties": {
         "requests": {"type":"integer","minimum":0},
         "peak": {"type":"integer","minimum":0},
+        "priorRequests": {"type":"integer","minimum":0},
+        "reusedGroups": {"type":"integer","minimum":0},
+        "chargedTokens": {"type":"integer","minimum":0},
+        "phases": {"$ref":"#/$defs/phases"},
         "knownTokens": {"type":"integer","minimum":0},
         "unknownRequests": {"type":"integer","minimum":0},
         "inFlightAtStop": {"type":"integer","minimum":0},
@@ -258,6 +264,20 @@
     }
   },
   "$defs": {
+    "phases": {
+      "type":"object",
+      "propertyNames":{"enum":["review","verify","retry","recheck"]},
+      "additionalProperties":{
+        "type":"object",
+        "required":["requests","knownTokens","unknownRequests","chargedTokens"],
+        "properties":{
+          "requests":{"type":"integer","minimum":0},
+          "knownTokens":{"type":"integer","minimum":0},
+          "unknownRequests":{"type":"integer","minimum":0},
+          "chargedTokens":{"type":"integer","minimum":0}
+        }
+      }
+    },
     "file": {
       "type": "object",
       "required": [

@@ -7,11 +7,17 @@ import org.springframework.ai.chat.model.*;
 import org.springframework.ai.chat.prompt.Prompt;
 import tools.jackson.core.JacksonException;
 
+import java.io.EOFException;
 import java.io.IOException;
-import java.net.URI;
+import java.net.*;
 import java.net.http.*;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.*;
+import javax.net.ssl.SSLException;
 
 import static io.github.codesentinel.agent.ToolSpec.JSON;
 
@@ -48,7 +54,7 @@ public final class OpenAiChatModel implements ChatModel {
             var response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
             try (var stream = response.body()) {
                 int status = response.statusCode();
-                if (status != 200) throw new ModelFailure("模型服务 HTTP " + status, status == 429 || status >= 500);
+                if (status != 200) throw httpFailure(status, response.headers().firstValue("Retry-After").orElse(""));
                 var bytes = stream.readNBytes(MAX_RESPONSE + 1);
                 if (bytes.length > MAX_RESPONSE) throw new ModelFailure("模型响应过大", false);
                 return parse(bytes);
@@ -56,10 +62,46 @@ public final class OpenAiChatModel implements ChatModel {
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
             throw new ModelFailure("模型调用已取消", false);
-        } catch (HttpTimeoutException timeout) {
-            throw new ModelFailure("模型请求超时", false);
         } catch (IOException network) {
-            throw new ModelFailure("模型连接失败，请检查 HTTPS 地址和网络", false);
+            throw networkFailure(network);
+        }
+    }
+
+    static ModelFailure networkFailure(IOException failure) {
+        boolean temporary = false;
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t instanceof SSLException || t instanceof UnknownHostException || t instanceof ConnectException
+                    || t instanceof NoRouteToHostException || t instanceof java.nio.channels.UnresolvedAddressException) {
+                temporary = false;
+                break;
+            }
+            if (t instanceof HttpTimeoutException || t instanceof SocketTimeoutException
+                    || t instanceof EOFException || t instanceof SocketException) temporary = true;
+        }
+        return new ModelFailure(failure instanceof HttpTimeoutException ? "模型请求超时"
+                : "模型连接失败，请检查 HTTPS 地址和网络", temporary);
+    }
+
+    static ModelFailure httpFailure(int status, String after) {
+        boolean temporary = switch (status) {
+            case 429, 500, 502, 503, 504 -> true;
+            default -> false;
+        };
+        return new ModelFailure("模型服务 HTTP " + status,
+                temporary ? ModelFailure.Kind.TEMPORARY : ModelFailure.Kind.PERMANENT, retryDelay(after));
+    }
+
+    private static long retryDelay(String value) {
+        if (value.isBlank()) return 0;
+        if (value.matches("[0-9]+")) {
+            try { return Math.multiplyExact(Long.parseLong(value), 1000); }
+            catch (ArithmeticException | NumberFormatException overflow) { return Long.MAX_VALUE; }
+        }
+        try {
+            var until = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+            return Math.max(0, Duration.between(Instant.now(), until).toMillis());
+        } catch (DateTimeParseException malformed) {
+            return 0;
         }
     }
 
@@ -122,7 +164,7 @@ public final class OpenAiChatModel implements ChatModel {
             var message = AssistantMessage.builder().toolCalls(List.of(call)).build();
             return new ChatResponse(List.of(new Generation(message)), metadata.build());
         } catch (JacksonException | IllegalArgumentException malformed) {
-            throw new ModelFailure("模型响应格式无效", true);
+            throw new ModelFailure("模型响应格式无效", ModelFailure.Kind.MALFORMED, 0);
         }
     }
 }

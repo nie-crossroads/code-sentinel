@@ -36,6 +36,13 @@ public final class ConsoleWriter {
                     .append("  建议与验证  ").append(display(f.advice())).append("  ").append(display(f.verify())).append('\n');
             if (f.assumption() != null) text.append("  复核  ").append(display(f.assumption())).append('\n');
         }
+        var u = r.usage();
+        if (u.priorRequests() > 0 || u.reusedGroups() > 0) {
+            text.append("续扫复用 ").append(u.reusedGroups()).append(" 组  历史请求 ").append(u.priorRequests())
+                    .append("  本轮新增 ").append(u.requests() - u.priorRequests()).append('\n');
+        }
+        u.phases().forEach((phase, cost) -> text.append(phase).append("  ").append(cost.requests())
+                .append(" 次  已知 Token ").append(cost.knownTokens()).append("  用量未知 ").append(cost.unknownRequests()).append('\n'));
         return text.append("模型请求 ").append(r.usage().requests()).append("  Token ")
                 .append(Objects.toString(r.tokens(), "未知")).append("  运行 ").append(r.runId()).append('\n').toString();
     }

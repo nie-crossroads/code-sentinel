@@ -28,6 +28,10 @@ class ReportStoreTest {
     @Test
     void a08AllWritersShareOrderExample() throws Exception {
         var example = fresh();
+        assertEquals(0, example.usage().priorRequests());
+        assertEquals(0, example.usage().reusedGroups());
+        assertEquals(example.usage().knownTokens(), example.usage().chargedTokens());
+        assertTrue(example.usage().phases().isEmpty());
         var json = new JsonWriter().render(example);
         var html = new HtmlWriter();
         assertEquals(MAPPER.readTree(json), MAPPER.readTree(html.extract(html.render(json))));

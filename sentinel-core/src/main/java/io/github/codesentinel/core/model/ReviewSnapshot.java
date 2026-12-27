@@ -2,6 +2,7 @@ package io.github.codesentinel.core.model;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -62,6 +63,9 @@ public record ReviewSnapshot(String id, String base, String target, List<Change>
 
         /** 仅列出本侧已冻结、通过筛选的源文件。组内受限读取器默认不可枚举。 */
         default Set<String> paths(Side side) { return Set.of(); }
+
+        /** 显式启用的全量快照才提供。仅用于本地语法分析，不属于工具可读的 Java 文件。 */
+        default Map<String, String> mapperXml() { return Map.of(); }
     }
 
     public ReviewSnapshot {
